@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bytes = { workspace = true }
+thiserror = { workspace = true }
 sofia-bnf = { workspace = true }
 sofia-su = { workspace = true }
 sofia-url = { workspace = true }
