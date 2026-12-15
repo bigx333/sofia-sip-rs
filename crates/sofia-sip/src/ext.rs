@@ -965,7 +965,8 @@ pub struct Identity {
     pub alg: Option<Vec<u8>>,
     /// `ppt` parameter value.
     pub ppt: Option<Vec<u8>>,
-    /// Extension parameters after `ppt`, as upstream exposes them.
+    /// Extension parameters after `ppt`, excluding the typed `info`, `alg`,
+    /// and `ppt` fields already exposed separately.
     pub params: Vec<MsgParam>,
 }
 
@@ -1053,8 +1054,16 @@ impl Identity {
         if let Some(ppt_segment) = ppt_segment {
             let mut extensions = Vec::new();
             for &(start, end) in &segments[ppt_segment + 1..] {
-                extensions.push(b';');
-                extensions.extend_from_slice(trim_lws(&input[start..end]));
+                let segment = trim_lws(&input[start..end]);
+                let (name, value) = identity_param_parts(segment);
+                let typed_field = value.is_some()
+                    && (name.eq_ignore_ascii_case(b"info")
+                        || name.eq_ignore_ascii_case(b"alg")
+                        || name.eq_ignore_ascii_case(b"ppt"));
+                if !typed_field {
+                    extensions.push(b';');
+                    extensions.extend_from_slice(segment);
+                }
             }
             if !extensions.is_empty() {
                 let (parsed, consumed) = parse_params(&extensions, 0)?;
