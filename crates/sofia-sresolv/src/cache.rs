@@ -1,7 +1,8 @@
 //! TTL-aware DNS answer cache.
 //!
 //! The cache stores positive resource records and negative NXDOMAIN/NODATA
-//! answers. It uses interior mutability so a resolver can share it across
+//! answers. Expired entries are pruned lazily on lookup and periodically on
+//! insertion. It uses interior mutability so a resolver can share it across
 //! asynchronous tasks without exposing mutable references in its public API.
 
 use std::collections::HashMap;
@@ -58,7 +59,10 @@ struct NegativeEntry {
 struct CacheInner {
     positive: HashMap<CacheKey, Vec<PositiveEntry>>,
     negative: HashMap<CacheKey, NegativeEntry>,
+    last_prune: Option<Instant>,
 }
+
+const AUTOMATIC_PRUNE_INTERVAL: Duration = Duration::from_secs(60);
 
 fn expiration(now: Instant, ttl: u32) -> Option<Instant> {
     now.checked_add(Duration::from_secs(u64::from(ttl)))
@@ -108,6 +112,7 @@ impl SresCache {
         let cache_key = key_for_record(&record)?;
         let expires_at = expiration(now, record.ttl);
         let mut inner = lock_inner(&self.inner);
+        Self::prune_if_due_locked(&mut inner, now);
         inner.negative.remove(&cache_key);
         // Any positive answer proves that the owner exists, invalidating
         // cached NXDOMAIN answers for every qtype at that owner.
@@ -169,6 +174,7 @@ impl SresCache {
         let ttl_secs = ttl.as_secs().min(u64::from(u32::MAX)) as u32;
         let expires_at = expiration(now, ttl_secs);
         let mut inner = lock_inner(&self.inner);
+        Self::prune_if_due_locked(&mut inner, now);
 
         if kind == NegativeKind::NxDomain {
             inner
@@ -306,6 +312,10 @@ impl SresCache {
     /// Explicit-time variant of [`SresCache::prune`].
     pub fn prune_at(&self, now: Instant) -> usize {
         let mut inner = lock_inner(&self.inner);
+        Self::prune_locked(&mut inner, now)
+    }
+
+    fn prune_locked(inner: &mut CacheInner, now: Instant) -> usize {
         let positive_before = inner.positive.values().map(Vec::len).sum::<usize>();
         inner.positive.retain(|_, entries| {
             entries.retain(|entry| !expired(entry.expires_at, now));
@@ -318,6 +328,18 @@ impl SresCache {
             .negative
             .retain(|_, entry| !expired(entry.expires_at, now));
         (positive_before - positive_after) + (negative_before - inner.negative.len())
+    }
+
+    fn prune_if_due_locked(inner: &mut CacheInner, now: Instant) {
+        let due = match inner.last_prune {
+            None => true,
+            Some(last) if now < last => true,
+            Some(last) => now.duration_since(last) >= AUTOMATIC_PRUNE_INTERVAL,
+        };
+        if due {
+            Self::prune_locked(inner, now);
+            inner.last_prune = Some(now);
+        }
     }
 
     fn prune_key_locked(inner: &mut CacheInner, cache_key: &CacheKey, now: Instant) {
@@ -606,6 +628,31 @@ mod tests {
             ),
             CacheLookup::Miss
         );
+    }
+
+    #[test]
+    fn inserting_after_prune_interval_removes_expired_unvisited_names() {
+        let cache = SresCache::new();
+        let now = Instant::now();
+        cache
+            .insert_at(a_record("stale.example.com", 1, 10), now)
+            .unwrap();
+        cache
+            .insert_at(
+                a_record("new.example.com", 2, 60),
+                now + AUTOMATIC_PRUNE_INTERVAL + Duration::from_secs(1),
+            )
+            .unwrap();
+
+        let inner = lock_inner(&cache.inner);
+        assert!(!inner
+            .positive
+            .keys()
+            .any(|key| key.name == "stale.example.com."));
+        assert!(inner
+            .positive
+            .keys()
+            .any(|key| key.name == "new.example.com."));
     }
 
     #[test]
