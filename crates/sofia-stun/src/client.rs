@@ -645,10 +645,7 @@ impl StunClient {
         };
         let second = self.nat_probe(primary_server, change_both).await?.is_some();
 
-        if first
-            .mapped_address
-            .is_some_and(|address| is_local_address(address.ip()))
-        {
+        if first.mapped_address == Some(self.local_addr()?) {
             first.nat_type = if second {
                 NatType::OpenInternet
             } else {
@@ -851,12 +848,6 @@ impl StunClient {
         });
         StunKeepalive::new(task)
     }
-}
-
-fn is_local_address(address: IpAddr) -> bool {
-    sofia_su::net::local_interfaces()
-        .map(|interfaces| interfaces.iter().any(|info| info.address == address))
-        .unwrap_or(false)
 }
 
 /// Guard for a spawned STUN keepalive task.
