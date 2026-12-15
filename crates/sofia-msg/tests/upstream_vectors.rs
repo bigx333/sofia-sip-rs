@@ -1217,3 +1217,28 @@ fn adjacent_multipart_delimiters_are_rejected_without_panicking() {
     assert!(Multipart::parse(b"--b\r\n--b--\r\n", Some(b"b")).is_err());
     assert!(Multipart::parse(b"--b\r\n\r\npart\r\n--b\r\n--b--\r\n", Some(b"b")).is_err());
 }
+
+
+#[test]
+fn sip_compact_content_length_frames_body_by_default() {
+    let msg = MessageParser::parse_datagram(
+        ProtocolMode::Sip,
+        b"MESSAGE sip:a@example.com SIP/2.0\r\nl: 5\r\n\r\nhello",
+    )
+    .unwrap();
+    assert_eq!(msg.body.as_ref(), b"hello");
+    assert_eq!(msg.framing, BodyFraming::ContentLength(5));
+
+    assert!(MessageParser::parse_datagram(
+        ProtocolMode::Sip,
+        b"MESSAGE sip:a@example.com SIP/2.0\r\nl: 5\r\n\r\nhe",
+    )
+    .is_err());
+
+    let msg = MessageParser::parse_datagram(
+        ProtocolMode::Sip,
+        b"OPTIONS sip:a@example.com SIP/2.0\r\nF: <sip:a@example.com>\r\nl: 0\r\n\r\n",
+    )
+    .unwrap();
+    assert!(msg.header(b"From").is_some());
+}

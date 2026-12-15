@@ -22,6 +22,55 @@ use crate::parser_util::{msg_numeric_d, trim_lws};
 /// returns the canonical long name when it recognizes it.
 pub type CompactHeaderExpander = Arc<dyn Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync>;
 
+/// Expands the compact header names in Sofia's SIP message class.
+///
+/// SIP-mode parsers install this mapping by default. Installing a custom
+/// [`MessageParser::set_compact_header_expander`] hook replaces the default,
+/// so custom hooks that extend rather than replace the SIP table can invoke
+/// this function as their fallback.
+pub fn sip_compact_header_name(name: &[u8]) -> Option<Vec<u8>> {
+    let long = if name.eq_ignore_ascii_case(b"a") {
+        b"Accept-Contact".as_slice()
+    } else if name.eq_ignore_ascii_case(b"b") {
+        b"Referred-By".as_slice()
+    } else if name.eq_ignore_ascii_case(b"c") {
+        b"Content-Type".as_slice()
+    } else if name.eq_ignore_ascii_case(b"d") {
+        b"Request-Disposition".as_slice()
+    } else if name.eq_ignore_ascii_case(b"e") {
+        b"Content-Encoding".as_slice()
+    } else if name.eq_ignore_ascii_case(b"f") {
+        b"From".as_slice()
+    } else if name.eq_ignore_ascii_case(b"i") {
+        b"Call-ID".as_slice()
+    } else if name.eq_ignore_ascii_case(b"j") {
+        b"Reject-Contact".as_slice()
+    } else if name.eq_ignore_ascii_case(b"k") {
+        b"Supported".as_slice()
+    } else if name.eq_ignore_ascii_case(b"l") {
+        b"Content-Length".as_slice()
+    } else if name.eq_ignore_ascii_case(b"m") {
+        b"Contact".as_slice()
+    } else if name.eq_ignore_ascii_case(b"o") {
+        b"Event".as_slice()
+    } else if name.eq_ignore_ascii_case(b"r") {
+        b"Refer-To".as_slice()
+    } else if name.eq_ignore_ascii_case(b"s") {
+        b"Subject".as_slice()
+    } else if name.eq_ignore_ascii_case(b"t") {
+        b"To".as_slice()
+    } else if name.eq_ignore_ascii_case(b"u") {
+        b"Allow-Events".as_slice()
+    } else if name.eq_ignore_ascii_case(b"v") {
+        b"Via".as_slice()
+    } else if name.eq_ignore_ascii_case(b"x") {
+        b"Session-Expires".as_slice()
+    } else {
+        return None;
+    };
+    Some(long.to_vec())
+}
+
 /// One raw header retained in wire order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawHeader {
@@ -977,12 +1026,17 @@ pub struct MessageParser {
 impl MessageParser {
     /// Creates an incremental parser using the selected protocol rules.
     pub fn new(mode: ProtocolMode) -> Self {
+        let compact_expander: Option<CompactHeaderExpander> = if mode == ProtocolMode::Sip {
+            Some(Arc::new(sip_compact_header_name))
+        } else {
+            None
+        };
         Self {
             mode,
             buffer: Vec::new(),
             eof: false,
             max_size: None,
-            compact_expander: None,
+            compact_expander,
         }
     }
 

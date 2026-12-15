@@ -29,8 +29,8 @@ pub use auth::{msg_auth_d, msg_auth_e, MsgAuth};
 pub use date::{msg_date_d, msg_date_delta_d, msg_date_e, msg_delta_d, msg_delta_e, msg_now};
 pub use error::{MsgError, Result};
 pub use message::{
-    BodyFraming, CompactHeaderExpander, MessageParser, ProtocolMode, RawHeader, RawMessage,
-    StartLine,
+    sip_compact_header_name, BodyFraming, CompactHeaderExpander, MessageParser, ProtocolMode,
+    RawHeader, RawMessage, StartLine,
 };
 pub use mime::{
     mime_compact_header_name, Accept, AcceptAnyEntry, AcceptCharset, AcceptEncoding, AcceptEntry,
