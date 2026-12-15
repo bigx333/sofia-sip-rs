@@ -964,6 +964,14 @@ fn parse_multipart_with_boundary(
             return Err(MsgError::InvalidMultipart);
         };
 
+        // A delimiter at the current position cannot reuse the previous
+        // delimiter line's ending as its delimiter prefix: that would make
+        // the part end before it starts. Upstream avoids this because its
+        // search includes the newline after the current position; reject the
+        // malformed adjacent-delimiter body explicitly.
+        if delimiter_start < pos {
+            return Err(MsgError::InvalidMultipart);
+        }
         let part_slice = &body[pos..delimiter_start];
         let (headers, headers_end, _) = message::parse_headers_at(part_slice, 0, true, expander)?
             .ok_or(MsgError::InvalidMultipart)?;

@@ -1210,3 +1210,10 @@ fn malformed_transfer_encoding_is_critical_even_without_body() {
     )
     .is_ok());
 }
+
+
+#[test]
+fn adjacent_multipart_delimiters_are_rejected_without_panicking() {
+    assert!(Multipart::parse(b"--b\r\n--b--\r\n", Some(b"b")).is_err());
+    assert!(Multipart::parse(b"--b\r\n\r\npart\r\n--b\r\n--b--\r\n", Some(b"b")).is_err());
+}
