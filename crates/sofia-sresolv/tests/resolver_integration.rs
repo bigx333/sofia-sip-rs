@@ -471,3 +471,24 @@ async fn cname_targets_are_answered_from_hosts_file() {
     ));
     assert_eq!(server.query_count(), 1);
 }
+
+#[tokio::test]
+async fn questionless_truncated_udp_response_falls_back_to_tcp() {
+    let mut zone = DnsZone::new();
+    zone.insert(a("header-only.example.com", Ipv4Addr::new(192, 0, 2, 140)));
+    let server = MockDnsServer::start(zone).await;
+    server.set_questionless_truncate_udp(true);
+    let resolver = resolver_for(&server);
+
+    let records = resolver
+        .resolve("header-only.example.com", RecordType::A)
+        .await
+        .unwrap();
+    assert!(matches!(records[0].data, RData::A(_)));
+    let protocols = server
+        .queries()
+        .iter()
+        .map(|query| query.protocol)
+        .collect::<Vec<_>>();
+    assert_eq!(protocols, vec![QueryProtocol::Udp, QueryProtocol::Tcp]);
+}

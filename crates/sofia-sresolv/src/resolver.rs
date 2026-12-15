@@ -347,6 +347,10 @@ impl SresResolver {
                 };
 
                 let packet = match Packet::decode(&response) {
+                    // A truncated UDP response may omit even the question
+                    // section. Its contents cannot be validated as a complete
+                    // answer, so fetch the full response over TCP first.
+                    Ok(packet) if packet.header.truncated => packet,
                     Ok(packet) => match validate_response_packet(&packet, id, name, qtype) {
                         Ok(()) => packet,
                         Err(error) => {

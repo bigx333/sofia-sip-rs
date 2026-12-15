@@ -239,6 +239,7 @@ struct ServerControl {
     drop_queries: bool,
     truncate_udp: bool,
     malformed_truncate_udp: bool,
+    questionless_truncate_udp: bool,
     response_code: Option<ResponseCode>,
 }
 
@@ -293,11 +294,16 @@ impl MockDnsServer {
                     let malformed_truncate = {
                         let control_state = lock(&control);
                         let malformed_truncate = control_state.malformed_truncate_udp;
-                        if control_state.truncate_udp || malformed_truncate {
+                        let questionless_truncate = control_state.questionless_truncate_udp;
+                        if control_state.truncate_udp || malformed_truncate || questionless_truncate
+                        {
                             response.header.truncated = true;
                             response.answers.clear();
                             response.authorities.clear();
                             response.additionals.clear();
+                        }
+                        if questionless_truncate {
+                            response.questions.clear();
                         }
                         malformed_truncate
                     };
@@ -364,6 +370,10 @@ impl MockDnsServer {
 
     pub fn set_malformed_truncate_udp(&self, truncate: bool) {
         lock(&self.control).malformed_truncate_udp = truncate;
+    }
+
+    pub fn set_questionless_truncate_udp(&self, truncate: bool) {
+        lock(&self.control).questionless_truncate_udp = truncate;
     }
 
     pub fn set_response_code(&self, code: ResponseCode) {
