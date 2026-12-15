@@ -27,26 +27,30 @@ use crate::syntax::{parse_comma_list, parse_word_at_word_prefix, trim_lws};
 /// `Referred-By` in addition to all RFC forms listed in the porting contract.
 #[must_use]
 pub fn canonical_header_name(name: &[u8]) -> Option<&'static str> {
-    let compact_expansion: &[u8] = match name {
-        b"a" => b"Accept-Contact",
-        b"b" => b"Referred-By",
-        b"c" => b"Content-Type",
-        b"d" => b"Request-Disposition",
-        b"e" => b"Content-Encoding",
-        b"f" => b"From",
-        b"i" => b"Call-ID",
-        b"j" => b"Reject-Contact",
-        b"k" => b"Supported",
-        b"l" => b"Content-Length",
-        b"m" => b"Contact",
-        b"o" => b"Event",
-        b"r" => b"Refer-To",
-        b"s" => b"Subject",
-        b"t" => b"To",
-        b"u" => b"Allow-Events",
-        b"v" => b"Via",
-        b"x" => b"Session-Expires",
-        _ => name,
+    let compact_expansion: &[u8] = if name.len() == 1 {
+        match name[0].to_ascii_lowercase() {
+            b'a' => b"Accept-Contact",
+            b'b' => b"Referred-By",
+            b'c' => b"Content-Type",
+            b'd' => b"Request-Disposition",
+            b'e' => b"Content-Encoding",
+            b'f' => b"From",
+            b'i' => b"Call-ID",
+            b'j' => b"Reject-Contact",
+            b'k' => b"Supported",
+            b'l' => b"Content-Length",
+            b'm' => b"Contact",
+            b'o' => b"Event",
+            b'r' => b"Refer-To",
+            b's' => b"Subject",
+            b't' => b"To",
+            b'u' => b"Allow-Events",
+            b'v' => b"Via",
+            b'x' => b"Session-Expires",
+            _ => name,
+        }
+    } else {
+        name
     };
     let expanded: &[u8] = compact_expansion;
 

@@ -277,13 +277,15 @@ fn refer_session_security_privacy_and_identity_headers() {
 
 #[test]
 fn compact_names_and_header_dispatch() {
-    let header = SipHeader::parse(b"v", b"SIP/2.0/UDP example.com;branch=z9hG4bK1").unwrap();
-    assert_eq!(header.name, "Via");
-    assert!(matches!(header.value, sofia_sip::SipHeaderValue::Via(_)));
-    assert_eq!(
-        text(header.encode()),
-        "Via: SIP/2.0/UDP example.com;branch=z9hG4bK1"
-    );
+    for compact in [b"v".as_slice(), b"V".as_slice()] {
+        let header = SipHeader::parse(compact, b"SIP/2.0/UDP example.com;branch=z9hG4bK1").unwrap();
+        assert_eq!(header.name, "Via");
+        assert!(matches!(header.value, sofia_sip::SipHeaderValue::Via(_)));
+        assert_eq!(
+            text(header.encode()),
+            "Via: SIP/2.0/UDP example.com;branch=z9hG4bK1"
+        );
+    }
 
     let unknown = SipHeader::parse(b"X-Test", b" a, b ").unwrap();
     assert_eq!(unknown.name, "X-Test");
