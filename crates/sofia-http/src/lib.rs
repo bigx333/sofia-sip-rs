@@ -19,8 +19,8 @@
 //! dates are rejected, multi-cookie comma splitting follows the documented
 //! grammar consistently, versions such as `HTTP/` with an empty second token
 //! are rejected, chunked bodies must be terminated rather than ending
-//! abruptly at end of stream, and fixed-length completion removes
-//! transfer-coding headers instead of emitting an inconsistent TE+CL wire
+//! abruptly at end of stream, and completion of transfer-coded messages
+//! removes `Content-Length` instead of emitting an inconsistent TE+CL wire
 //! representation.
 
 #![forbid(unsafe_code)]

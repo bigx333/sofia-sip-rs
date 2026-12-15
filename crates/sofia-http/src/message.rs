@@ -109,13 +109,17 @@ fn transfer_encoding_items(headers: &[HttpHeader]) -> impl Iterator<Item = &[u8]
         .map(Vec::as_slice)
 }
 
+fn uses_nonidentity_transfer_encoding(headers: &[HttpHeader]) -> bool {
+    transfer_encoding_items(headers)
+        .next()
+        .is_some_and(|item| !item.eq_ignore_ascii_case(b"identity"))
+}
+
 fn infer_body_framing(start_line: &HttpStartLine, headers: &[HttpHeader]) -> BodyFraming {
     let no_body_status = start_line
         .status()
         .is_some_and(|status| status.status < 200 || status.status == 204 || status.status == 304);
-    let transfer_encoded = transfer_encoding_items(headers)
-        .next()
-        .is_some_and(|item| !item.eq_ignore_ascii_case(b"identity"));
+    let transfer_encoded = uses_nonidentity_transfer_encoding(headers);
     let content_length = headers.iter().find_map(|header| match header {
         HttpHeader::ContentLength(length) => Some(u64::from(length.0)),
         _ => None,
@@ -625,13 +629,33 @@ impl HttpMessage {
             .find(|header| header.name().eq_ignore_ascii_case(name))
     }
 
-    /// Replaces the body and synchronizes a single `Content-Length` header.
-    /// Fixed-length completion removes typed `Transfer-Encoding` fields so
-    /// the encoder cannot emit unframed bytes for a message still declaring
-    /// chunked transfer coding.
+    /// Replaces the body and synchronizes its framing. When upstream's
+    /// first-transfer-coding rule selects chunked framing, existing
+    /// `Content-Length` fields are removed and the transfer codings (including
+    /// compression codings) are preserved. Otherwise the body is fixed-length
+    /// and a single `Content-Length` header is synchronized.
     pub fn set_body(&mut self, body: impl Into<Bytes>) -> Result<()> {
-        self.body = body.into();
+        let body = body.into();
+        if !uses_nonidentity_transfer_encoding(&self.headers) {
+            u32::try_from(body.len()).map_err(|_| HttpError::BodyTooLarge(body.len()))?;
+        }
+        self.body = body;
+        if self.complete_transfer_encoded_body() {
+            return Ok(());
+        }
         self.update_content_length()
+    }
+
+    fn complete_transfer_encoded_body(&mut self) -> bool {
+        let transfer_encoded = uses_nonidentity_transfer_encoding(&self.headers);
+        if !transfer_encoded {
+            return false;
+        }
+
+        self.headers
+            .retain(|header| !matches!(header, HttpHeader::ContentLength(_)));
+        self.framing = BodyFraming::Chunked;
+        true
     }
 
     fn update_content_length(&mut self) -> Result<()> {
@@ -668,21 +692,29 @@ impl HttpMessage {
         Ok(self)
     }
 
-    /// Ensures that a `Content-Length` header is present, matching upstream
-    /// `http_message_complete()`. An existing value is preserved even when it
-    /// differs from the body length; use [`HttpMessage::set_body`] when the
-    /// header should instead be recalculated. Typed `Transfer-Encoding` fields
-    /// are removed because the result is explicitly fixed-length.
+    /// Ensures that the message has explicit self-delimiting framing. When
+    /// upstream's first-transfer-coding rule selects chunked framing, the
+    /// codings are preserved and any `Content-Length` fields are removed
+    /// instead of emitting an inconsistent TE+CL representation. Otherwise a
+    /// `Content-Length` header is present, matching upstream
+    /// `http_message_complete()`; an existing value is preserved even when it
+    /// differs from the body length. Use [`HttpMessage::set_body`] when a
+    /// fixed-length header should instead be recalculated.
     pub fn complete(&mut self) -> Result<()> {
-        self.headers
-            .retain(|header| !matches!(header, HttpHeader::TransferEncoding(_)));
+        if self.complete_transfer_encoded_body() {
+            return Ok(());
+        }
         if let Some(existing) = self.content_length() {
+            self.headers
+                .retain(|header| !matches!(header, HttpHeader::TransferEncoding(_)));
             self.framing = BodyFraming::ContentLength(u64::from(existing.0));
             return Ok(());
         }
 
         let len =
             u32::try_from(self.body.len()).map_err(|_| HttpError::BodyTooLarge(self.body.len()))?;
+        self.headers
+            .retain(|header| !matches!(header, HttpHeader::TransferEncoding(_)));
         self.headers
             .push(HttpHeader::ContentLength(ContentLength(len)));
         self.framing = BodyFraming::ContentLength(u64::from(len));
@@ -699,6 +731,9 @@ impl HttpMessage {
         }
         if self.host().is_none() {
             return Err(HttpError::MissingHostHeader);
+        }
+        if self.complete_transfer_encoded_body() {
+            return Ok(());
         }
         self.update_content_length()
     }

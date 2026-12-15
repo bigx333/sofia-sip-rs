@@ -606,36 +606,41 @@ fn builder_transfer_encoding_updates_chunked_framing() {
 }
 
 #[test]
-fn fixed_length_completion_replaces_chunked_framing() {
-    let response_wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+fn completion_preserves_chunked_transfer_codings() {
+    let response_wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n0\r\n\r\n";
 
     let mut edited = HttpMessage::parse(response_wire).unwrap();
     edited.set_body(Bytes::from_static(b"hello")).unwrap();
-    assert!(edited.transfer_encoding().is_none());
-    assert_eq!(edited.content_length().unwrap().0, 5);
-    assert_eq!(edited.framing, BodyFraming::ContentLength(5));
+    assert!(edited.transfer_encoding().is_some());
+    assert_eq!(
+        edited.transfer_encoding_items().collect::<Vec<_>>(),
+        vec![b"chunked".as_slice(), b"gzip".as_slice()]
+    );
+    assert!(edited.content_length().is_none());
+    assert_eq!(edited.framing, BodyFraming::Chunked);
     let encoded = edited.encode();
-    assert!(!encoded
-        .windows(b"Transfer-Encoding".len())
-        .any(|window| window == b"Transfer-Encoding"));
     let reparsed = HttpMessage::parse(encoded).unwrap();
     assert_eq!(reparsed.body, b"hello".as_slice());
-    assert_eq!(reparsed.framing, BodyFraming::ContentLength(5));
+    assert_eq!(reparsed.framing, BodyFraming::Chunked);
+    assert_eq!(
+        reparsed.transfer_encoding_items().collect::<Vec<_>>(),
+        vec![b"chunked".as_slice(), b"gzip".as_slice()]
+    );
 
     let mut completed = HttpMessage::parse(response_wire).unwrap();
     completed.complete().unwrap();
-    assert!(completed.transfer_encoding().is_none());
-    assert_eq!(completed.content_length().unwrap().0, 0);
-    assert_eq!(completed.framing, BodyFraming::ContentLength(0));
+    assert!(completed.transfer_encoding().is_some());
+    assert!(completed.content_length().is_none());
+    assert_eq!(completed.framing, BodyFraming::Chunked);
 
     let mut request = HttpMessage::parse(
         b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
     )
     .unwrap();
     request.complete_request().unwrap();
-    assert!(request.transfer_encoding().is_none());
-    assert_eq!(request.content_length().unwrap().0, 0);
-    assert_eq!(request.framing, BodyFraming::ContentLength(0));
+    assert!(request.transfer_encoding().is_some());
+    assert!(request.content_length().is_none());
+    assert_eq!(request.framing, BodyFraming::Chunked);
 }
 
 #[test]
