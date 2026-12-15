@@ -109,6 +109,31 @@ fn transfer_encoding_items(headers: &[HttpHeader]) -> impl Iterator<Item = &[u8]
         .map(Vec::as_slice)
 }
 
+fn infer_body_framing(start_line: &HttpStartLine, headers: &[HttpHeader]) -> BodyFraming {
+    let no_body_status = start_line
+        .status()
+        .is_some_and(|status| status.status < 200 || status.status == 204 || status.status == 304);
+    let transfer_encoded = transfer_encoding_items(headers)
+        .next()
+        .is_some_and(|item| !item.eq_ignore_ascii_case(b"identity"));
+    let content_length = headers.iter().find_map(|header| match header {
+        HttpHeader::ContentLength(length) => Some(u64::from(length.0)),
+        _ => None,
+    });
+
+    if no_body_status {
+        BodyFraming::None
+    } else if transfer_encoded {
+        BodyFraming::Chunked
+    } else if let Some(length) = content_length {
+        BodyFraming::ContentLength(length)
+    } else if start_line.is_status() {
+        BodyFraming::CloseDelimited
+    } else {
+        BodyFraming::None
+    }
+}
+
 fn trim_lws_bytes(value: &[u8]) -> &[u8] {
     let mut start = 0usize;
     let mut end = value.len();
@@ -324,27 +349,7 @@ impl HttpMessage {
     /// and other responses without either header are close-delimited.
     #[must_use]
     pub fn new(start_line: HttpStartLine, headers: Vec<HttpHeader>, body: Bytes) -> Self {
-        let no_body_status = start_line.status().is_some_and(|status| {
-            status.status < 200 || status.status == 204 || status.status == 304
-        });
-        let transfer_encoded = transfer_encoding_items(&headers)
-            .next()
-            .is_some_and(|item| !item.eq_ignore_ascii_case(b"identity"));
-        let content_length = headers.iter().find_map(|header| match header {
-            HttpHeader::ContentLength(length) => Some(u64::from(length.0)),
-            _ => None,
-        });
-        let framing = if no_body_status {
-            BodyFraming::None
-        } else if transfer_encoded {
-            BodyFraming::Chunked
-        } else if let Some(length) = content_length {
-            BodyFraming::ContentLength(length)
-        } else if start_line.is_status() {
-            BodyFraming::CloseDelimited
-        } else {
-            BodyFraming::None
-        };
+        let framing = infer_body_framing(&start_line, &headers);
         Self {
             start_line,
             headers,
@@ -532,15 +537,22 @@ impl HttpMessage {
     }
 
     /// Appends a header and returns the updated message for builder-style use.
+    /// Adding `Transfer-Encoding` re-infers framing so a chunked builder
+    /// receives the terminating chunk when encoded.
     #[must_use]
     pub fn with_header(mut self, header: HttpHeader) -> Self {
         self.push_header(header);
         self
     }
 
-    /// Appends a header in wire order.
+    /// Appends a header in wire order. Adding `Transfer-Encoding` re-infers
+    /// framing with the same first-transfer-coding rules as construction.
     pub fn push_header(&mut self, header: HttpHeader) {
+        let transfer_encoding_added = matches!(header, HttpHeader::TransferEncoding(_));
         self.headers.push(header);
+        if transfer_encoding_added {
+            self.framing = infer_body_framing(&self.start_line, &self.headers);
+        }
     }
 
     /// Returns typed headers with a case-insensitive canonical or wire name.

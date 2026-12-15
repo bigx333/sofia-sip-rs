@@ -6,7 +6,7 @@ use sofia_http::{
     http_query_parse, http_strip_hostport, http_url_cmp, Authorization, Connection,
     ContentRangeBytes, Cookie, Host, HttpHeader, HttpMessage, HttpMethod, HttpVersion, IfRange,
     ProxyAuthorization, RangeSpec, RetryAfter, SecWebSocketAccept, SecWebSocketKey,
-    SecWebSocketProtocol, SecWebSocketVersion, SetCookie, Upgrade,
+    SecWebSocketProtocol, SecWebSocketVersion, SetCookie, TransferEncoding, Upgrade,
 };
 use sofia_msg::{BodyFraming, RawMessage};
 use sofia_url::UrlScheme;
@@ -575,6 +575,22 @@ fn chunked_message_with_trailer_round_trip() {
     let mut leading_lws = b"\n".to_vec();
     leading_lws.extend_from_slice(wire);
     assert!(HttpMessage::parse(leading_lws).is_ok());
+}
+
+#[test]
+fn builder_transfer_encoding_updates_chunked_framing() {
+    let message = HttpMessage::response(200)
+        .unwrap()
+        .with_header(HttpHeader::TransferEncoding(TransferEncoding::new(vec![
+            b"chunked".to_vec(),
+        ])));
+    assert_eq!(message.framing, BodyFraming::Chunked);
+
+    let encoded = message.encode();
+    assert!(encoded.ends_with(b"\r\n0\r\n\r\n"));
+    let reparsed = HttpMessage::parse(encoded).unwrap();
+    assert_eq!(reparsed.framing, BodyFraming::Chunked);
+    assert!(reparsed.body.is_empty());
 }
 
 #[test]
