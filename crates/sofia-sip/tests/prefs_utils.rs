@@ -195,6 +195,16 @@ fn contact_accept_reject_and_immunize_match_upstream() {
     assert_eq!(typo[0].params, vec![b"audio".to_vec()]);
     assert_eq!(typo[0].encode(), b"*;audio");
 
+    for input in [b"*, *;audio".as_slice(), b"*,*;audio".as_slice()] {
+        let entries = prefs(input);
+        assert_eq!(entries.len(), 2, "{input:?}: {entries:?}");
+        assert!(entries[0].params.is_empty());
+        assert_eq!(entries[1].params, vec![b"audio".to_vec()]);
+    }
+    let trailing_comma = prefs(b"*,");
+    assert_eq!(trailing_comma.len(), 1);
+    assert!(trailing_comma[0].params.is_empty());
+
     let accept = prefs(b"video = foo ;audio;explicit");
     assert_eq!(accept[0].params[0], b"video=foo");
     let accept = prefs(br#"video = "bar" ;audio;explicit"#);

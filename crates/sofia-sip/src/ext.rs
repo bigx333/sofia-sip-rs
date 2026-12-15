@@ -800,14 +800,22 @@ impl CallerPrefsValue {
         }
 
         // Upstream accepts the PoC IS typo `*,` as if it meant `*;`.
-        let (mut adjusted, adjustment) =
-            if input.get(pos) == Some(&b'*') && input.get(pos + 1) == Some(&b',') {
-                let mut adjusted = input[pos..].to_vec();
-                adjusted[1] = b';';
-                (adjusted, true)
-            } else {
-                (input[pos..].to_vec(), false)
-            };
+        // Apply that compatibility conversion only when the comma is followed
+        // by something other than an explicit wildcard entry. Otherwise a
+        // valid list such as `*, *;audio` would collapse its second wildcard
+        // into a parameter of the first entry.
+        let wildcard_typo = input.get(pos) == Some(&b'*') && input.get(pos + 1) == Some(&b',') && {
+            let next = skip_ws_bytes(input, pos + 2);
+            input.get(next) != Some(&b'*')
+                && sofia_bnf::span_token(&input[next.min(input.len())..]) != 0
+        };
+        let (mut adjusted, adjustment) = if wildcard_typo {
+            let mut adjusted = input[pos..].to_vec();
+            adjusted[1] = b';';
+            (adjusted, true)
+        } else {
+            (input[pos..].to_vec(), false)
+        };
         let slice: &[u8] = &mut adjusted;
         let (addr, mut next) = parse_name_addr_at(
             slice,
