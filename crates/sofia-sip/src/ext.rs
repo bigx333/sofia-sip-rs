@@ -965,9 +965,10 @@ pub struct Identity {
     pub alg: Option<Vec<u8>>,
     /// `ppt` parameter value.
     pub ppt: Option<Vec<u8>>,
-    /// Parameters after `ppt`, as upstream exposes them. This may include
-    /// typed fields written in a non-canonical order; [`Identity::encode`]
-    /// suppresses only exact duplicates already emitted in typed form.
+    /// Extension parameters after `ppt`. Successfully extracted `info`,
+    /// `alg`, and `ppt` occurrences are represented only by their typed
+    /// fields; malformed typed-looking parameters remain here so liberal
+    /// input can be re-encoded without silent loss.
     pub params: Vec<MsgParam>,
 }
 
@@ -1044,6 +1045,8 @@ impl Identity {
         let mut info = None;
         let mut alg = None;
         let mut ppt = None;
+        let mut info_segment = None;
+        let mut alg_segment = None;
         let mut ppt_segment = None;
 
         for (index, &(start, end)) in segments.iter().enumerate().skip(1) {
@@ -1052,9 +1055,13 @@ impl Identity {
                 continue;
             };
             if info.is_none() && name.eq_ignore_ascii_case(b"info") {
-                info = identity_angle_value(value);
+                if let Some(extracted) = identity_angle_value(value) {
+                    info = Some(extracted);
+                    info_segment = Some(index);
+                }
             } else if alg.is_none() && name.eq_ignore_ascii_case(b"alg") {
                 alg = Some(value.to_vec());
+                alg_segment = Some(index);
             } else if ppt.is_none() && name.eq_ignore_ascii_case(b"ppt") {
                 ppt = Some(value.to_vec());
                 ppt_segment = Some(index);
@@ -1069,8 +1076,16 @@ impl Identity {
             // Normalize whitespace without rejecting those wire parameters.
             params = segments[ppt_segment + 1..]
                 .iter()
-                .map(|&(start, end)| normalize_identity_param(&input[start..end]))
-                .filter(|param| !param.is_empty())
+                .enumerate()
+                .filter_map(|(offset, &(start, end))| {
+                    let index = ppt_segment + 1 + offset;
+                    if Some(index) == info_segment || Some(index) == alg_segment {
+                        None
+                    } else {
+                        let param = normalize_identity_param(&input[start..end]);
+                        (!param.is_empty()).then_some(param)
+                    }
+                })
                 .collect();
         }
 

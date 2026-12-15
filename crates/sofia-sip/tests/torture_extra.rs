@@ -399,18 +399,21 @@ fn identity_header_extracts_rfc8224_fields_and_encodes_canonically() {
         reordered.info.as_deref(),
         Some(b"https://example.com/cert.pem".as_slice())
     );
-    assert_eq!(
-        reordered.params,
-        vec![
-            b"ALG=ES256".to_vec(),
-            b"Info=<https://example.com/cert.pem>".to_vec(),
-            b"x=1".to_vec(),
-        ]
-    );
+    assert_eq!(reordered.params, vec![b"x=1".to_vec()]);
     assert_eq!(
         reordered.encode(),
         b"abc;info=<https://example.com/cert.pem>;alg=ES256;ppt=shaken;x=1"
     );
+
+    let mut edited = reordered.clone();
+    edited.alg = Some(b"EdDSA".to_vec());
+    assert_eq!(
+        edited.encode(),
+        b"abc;info=<https://example.com/cert.pem>;alg=EdDSA;ppt=shaken;x=1"
+    );
+    edited.info = None;
+    edited.alg = None;
+    assert_eq!(edited.encode(), b"abc;ppt=shaken;x=1");
 
     let malformed_info =
         Identity::parse(br#"abc;ppt=shaken;info="https://example.com/cert.pem";x=1"#).unwrap();
