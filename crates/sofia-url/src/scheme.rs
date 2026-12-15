@@ -10,8 +10,7 @@ use sofia_bnf::span_unreserved;
 /// recognized by Sofia-SIP is preserved in [`UrlScheme::Custom`]. The upstream
 /// C enum has a single `url_unknown` value for both states; separating them
 /// makes the Rust representation lossless while retaining the upstream parser
-/// behavior. Upstream schemes not listed here (notably `urn`) are therefore
-/// represented as `Custom`.
+/// behavior.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum UrlScheme {
     /// No scheme was present.
@@ -23,6 +22,8 @@ pub enum UrlScheme {
     Sip,
     /// `sips:` (RFC 3261).
     Sips,
+    /// `urn:` (RFC 6061).
+    Urn,
     /// `tel:` (RFC 3966).
     Tel,
     /// Obsolete `fax:` scheme (RFC 2806).
@@ -73,6 +74,7 @@ impl UrlScheme {
             Self::Any => Some("*"),
             Self::Sip => Some("sip"),
             Self::Sips => Some("sips"),
+            Self::Urn => Some("urn"),
             Self::Tel => Some("tel"),
             Self::Fax => Some("fax"),
             Self::Modem => Some("modem"),
@@ -110,6 +112,8 @@ impl UrlScheme {
             Some(Self::Sip)
         } else if scheme.eq_ignore_ascii_case("sips") {
             Some(Self::Sips)
+        } else if scheme.eq_ignore_ascii_case("urn") {
+            Some(Self::Urn)
         } else if scheme.eq_ignore_ascii_case("tel") {
             Some(Self::Tel)
         } else if scheme.eq_ignore_ascii_case("fax") {
@@ -200,6 +204,7 @@ impl UrlScheme {
             Self::Any => 0,
             Self::Sip => 1,
             Self::Sips => 2,
+            Self::Urn => 3,
             Self::Tel => 4,
             Self::Fax => 5,
             Self::Modem => 6,
@@ -236,6 +241,7 @@ impl UrlScheme {
             Self::Any => "*",
             Self::Msrp | Self::Msrps => "9999",
             Self::Unknown
+            | Self::Urn
             | Self::Tel
             | Self::Fax
             | Self::Modem
@@ -263,6 +269,7 @@ impl UrlScheme {
             Self::Unknown
             | Self::Any
             | Self::Sip
+            | Self::Urn
             | Self::Tel
             | Self::Fax
             | Self::Modem

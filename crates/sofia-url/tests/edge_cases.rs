@@ -522,7 +522,33 @@ fn scheme_classification_is_case_insensitive() {
         ("HTTP://h", UrlScheme::Http),
         ("WS://h", UrlScheme::Ws),
         ("WSS://h", UrlScheme::Wss),
+        ("URN:service:sos", UrlScheme::Urn),
     ] {
         assert_eq!(parse(input).scheme, expected, "scheme for {input}");
     }
+}
+
+#[test]
+fn urn_is_a_recognized_upstream_scheme() {
+    // Upstream's url_type_e includes url_urn (rank 3, between sips and tel):
+    // it is not opaque and parses with authority syntax.
+    let urn = parse("urn:service:sos");
+    assert_eq!(urn.scheme, UrlScheme::Urn);
+    assert!(!urn.scheme.is_opaque());
+    assert_eq!(urn.host.as_deref(), Some("service"));
+    assert_eq!(urn.port.as_deref(), Some("sos"));
+    assert_eq!(urn.scheme.rank(), 3);
+    assert!(UrlScheme::Sips.rank() < UrlScheme::Urn.rank());
+    assert!(UrlScheme::Urn.rank() < UrlScheme::Tel.rank());
+    assert_eq!(urn.scheme.default_port(), "");
+
+    // Comparison ordering follows the upstream type ordering: a URN sorts
+    // after SIP and SIPS rather than with unrecognized schemes.
+    let sip = parse("sip:example.com");
+    let sips = parse("sips:example.com");
+    let urn_host = parse("urn:example.com");
+    let tel = parse("tel:+1");
+    assert_eq!(url_cmp(&sip, &urn_host), Ordering::Less);
+    assert_eq!(url_cmp(&sips, &urn_host), Ordering::Less);
+    assert_eq!(url_cmp(&urn_host, &tel), Ordering::Less);
 }
