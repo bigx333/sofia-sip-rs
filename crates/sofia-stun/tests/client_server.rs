@@ -2,6 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use bytes::Bytes;
+use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use sofia_stun::{
     long_term_key, verify_fingerprint, verify_message_integrity, BindingRequestOptions,
     ChangeRequest, LifetimeOptions, NatType, RetransmissionConfig, StunAttribute, StunClient,
@@ -34,6 +35,14 @@ fn ipv4_mapped6(ip: Ipv4Addr, port: u16) -> SocketAddr {
 
 fn loopback4_mapped6(port: u16) -> SocketAddr {
     ipv4_mapped6(Ipv4Addr::LOCALHOST, port)
+}
+
+fn ipv6_only_any_socket() -> UdpSocket {
+    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).unwrap();
+    socket.set_only_v6(true).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    socket.bind(&SockAddr::from(any6(0))).unwrap();
+    UdpSocket::from_std(socket.into()).unwrap()
 }
 
 fn fast_config() -> StunClientConfig {
@@ -589,6 +598,33 @@ async fn mini_server_uses_a_dual_stack_wildcard_alternate_for_port_changes() {
 
     assert_eq!(peer.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
     assert_eq!(peer.port(), alternate_address.port());
+    assert_eq!(response.message_type, StunMessageType::BindingResponse);
+}
+
+#[tokio::test]
+async fn mini_server_rejects_ipv6_only_wildcard_alternates_for_ipv4_clients() {
+    let server = StunMiniServer::bind(any6(0)).await.unwrap();
+    let server_port = server.local_addr().unwrap().port();
+    let server_v4_address = loopback(server_port);
+    server.add_socket(ipv6_only_any_socket()).unwrap();
+    let socket = UdpSocket::bind(loopback(0)).await.unwrap();
+
+    let request = StunMessage::new_legacy(StunMessageType::BindingRequest).with_attribute(
+        StunAttribute::ChangeRequest(ChangeRequest::new(false, true)),
+    );
+    socket
+        .send_to(&request.encode().unwrap(), server_v4_address)
+        .await
+        .unwrap();
+
+    let mut buffer = [0_u8; 2048];
+    let (len, peer) = time::timeout(Duration::from_secs(1), socket.recv_from(&mut buffer))
+        .await
+        .unwrap()
+        .unwrap();
+    let response = StunMessage::decode(&buffer[..len]).unwrap();
+
+    assert_eq!(peer.port(), server_port);
     assert_eq!(response.message_type, StunMessageType::BindingResponse);
 }
 

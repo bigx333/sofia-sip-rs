@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
+use socket2::SockRef;
 use sofia_su::net::canonicalize_sockaddr;
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
@@ -378,10 +379,20 @@ fn wildcard_probe_addresses(
     }
 }
 
+fn is_ipv6_only(socket: &UdpSocket) -> bool {
+    SockRef::from(socket).only_v6().unwrap_or(true)
+}
+
 async fn effective_response_address(socket: &MiniSocket, peer: SocketAddr) -> Option<SocketAddr> {
     let local = canonicalize_sockaddr(socket.local_addr);
     if !local.ip().is_unspecified() {
         return Some(local);
+    }
+    if socket.local_addr.is_ipv6()
+        && canonicalize_sockaddr(peer).is_ipv4()
+        && is_ipv6_only(&socket.socket)
+    {
+        return None;
     }
 
     let (bind_address, connect_address) = wildcard_probe_addresses(socket.local_addr, peer)?;
