@@ -397,6 +397,24 @@ fn digest_key_and_consistency() {
         url_string_digest("SIP:USER@HOST:5060", None),
         url_digest(&plain, None)
     );
+
+    // In a userless // authority upstream's scan does not stop at `;`, so
+    // the host keeps the semicolon suffix in both the parser and the string
+    // scanner, and their digests agree.
+    let userless = parse("http://example.com;v=1/path");
+    assert_eq!(userless.host.as_deref(), Some("example.com;v=1"));
+    assert_eq!(
+        url_string_digest("http://example.com;v=1/path", None),
+        url_digest(&userless, None)
+    );
+
+    // With a user part the host scan does stop at `;`, again in both forms.
+    let with_user = parse("http://user@example.com;v=1/path");
+    assert_eq!(with_user.host.as_deref(), Some("example.com"));
+    assert_eq!(
+        url_string_digest("http://user@example.com;v=1/path", None),
+        url_digest(&with_user, None)
+    );
 }
 
 #[test]

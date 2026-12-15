@@ -652,7 +652,8 @@ pub fn url_string_update(md5: &mut SuMd5, input: &str) {
             canon_update(md5, &user[..user_len], b"&=+$,;?/");
             let after = n + 1;
             let rest = &s[after..];
-            update_host_port_for_digest(md5, rest, &scheme);
+            let host_len = cspn(rest, 0, b"/;?#");
+            update_host_port_for_digest(md5, &rest[..host_len], &scheme);
         } else {
             md5.update_i(&[0]);
             n += cspn(s, n, b"/;?#");
@@ -667,7 +668,9 @@ pub fn url_string_update(md5: &mut SuMd5, input: &str) {
                 let user = &s[..n];
                 let user_len = user.iter().position(|&byte| byte == b':').unwrap_or(n);
                 canon_update(md5, &user[..user_len], b"&=+$,;?/");
-                update_host_port_for_digest(md5, &s[n + 1..], &scheme);
+                let rest = &s[n + 1..];
+                let host_len = cspn(rest, 0, b"/;?#");
+                update_host_port_for_digest(md5, &rest[..host_len], &scheme);
             } else {
                 md5.update_i(&[0]);
                 update_host_port_for_digest(md5, &s[..n], &scheme);
@@ -712,9 +715,14 @@ pub fn url_string_update(md5: &mut SuMd5, input: &str) {
     }
 }
 
+/// Hashes the host and port of an already-scanned authority span.
+///
+/// The span boundary is determined by the caller's scan, matching upstream
+/// `url_string_update()`: after a user part the host scan stops at
+/// `/`, `;`, `?`, or `#`, but in a userless `//` authority a `;` stays inside
+/// the host span (the upstream scan does not stop there), so this function
+/// must not truncate the span again.
 fn update_host_port_for_digest(md5: &mut SuMd5, authority: &[u8], scheme: &UrlScheme) {
-    let n = cspn(authority, 0, b"/;?#");
-    let authority = &authority[..n];
     let colon = if byte_at(authority, 0) == b'[' {
         authority
             .iter()
