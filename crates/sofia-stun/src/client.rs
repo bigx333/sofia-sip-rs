@@ -689,7 +689,10 @@ impl StunClient {
         } else {
             None
         };
-        let same_mapping = mapping_consistent.unwrap_or(false);
+        let Some(same_mapping) = mapping_consistent else {
+            first.nat_type = NatType::Unknown;
+            return Ok(first);
+        };
 
         first.nat_type = if second {
             if same_mapping {

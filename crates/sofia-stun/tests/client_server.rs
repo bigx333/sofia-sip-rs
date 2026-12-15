@@ -374,6 +374,41 @@ async fn nat_discovery_rejects_change_replies_from_an_unchanged_ip() {
 }
 
 #[tokio::test]
+async fn nat_discovery_is_unknown_when_mapping_consistency_cannot_be_tested() {
+    let socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let server_address = socket.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let mut buffer = [0_u8; 2048];
+        for request_index in 0..3 {
+            let (len, peer) = socket.recv_from(&mut buffer).await.unwrap();
+            if request_index == 0 {
+                let request = StunMessage::decode(&buffer[..len]).unwrap();
+                let natted_address = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)), 40000);
+                let response = StunMessage::with_transaction_id(
+                    StunMessageType::BindingResponse,
+                    request.transaction_id,
+                )
+                .with_attribute(StunAttribute::MappedAddress(natted_address))
+                .encode()
+                .unwrap();
+                socket.send_to(&response, peer).await.unwrap();
+            }
+        }
+    });
+    let client = StunClient::bind_with_config(loopback(0), fast_config())
+        .await
+        .unwrap();
+
+    let discovery = client
+        .discover_nat_type(server_address, None)
+        .await
+        .unwrap();
+
+    assert_eq!(discovery.nat_type, NatType::Unknown);
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
 async fn lifetime_discovery_uses_response_address_probe_on_loopback() {
     let (client, server) = client_and_server(
         fast_config(),
