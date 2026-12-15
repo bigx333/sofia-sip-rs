@@ -1173,7 +1173,7 @@ fn stale_session_connection_is_refreshed_when_a_new_stream_needs_it() {
         "192.0.2.4"
     );
 
-    a.set_user_sdp(&format!(
+    a.set_user_sdp(format!(
         "m=audio 5008 RTP/AVP 0 8\r\nc=IN IP4 192.0.2.4\r\n{video}"
     ))
     .unwrap();
