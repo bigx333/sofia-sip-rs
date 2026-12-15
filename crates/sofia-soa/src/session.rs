@@ -1015,23 +1015,23 @@ impl SoaSession {
             let mut generated_connection = None;
             if self.local_user_version != user_version {
                 synchronize_session_ice_credentials(&mut local, &user);
-                let user_connection = user
+            }
+            let user_connection = user
+                .connection
+                .as_ref()
+                .filter(|connection| valid_connection(connection));
+            let needs_session_connection =
+                local.media.iter().any(|media| media.connections.is_empty());
+            if user_connection.is_none() && needs_session_connection {
+                let current = local
                     .connection
-                    .as_ref()
-                    .filter(|connection| valid_connection(connection));
-                let needs_session_connection =
-                    local.media.iter().any(|media| media.connections.is_empty());
-                if user_connection.is_none() && needs_session_connection {
-                    let current = local
-                        .connection
-                        .clone()
-                        .or_else(|| local.origin.as_ref().map(|origin| origin.address.clone()));
-                    generated_connection = Some(choose_local_connection(
-                        &self.config,
-                        current.as_ref(),
-                        Some(&local),
-                    )?);
-                }
+                    .clone()
+                    .or_else(|| local.origin.as_ref().map(|origin| origin.address.clone()));
+                generated_connection = Some(choose_local_connection(
+                    &self.config,
+                    current.as_ref(),
+                    Some(&local),
+                )?);
             }
             update_connection_inheritance(
                 &mut local,
@@ -1284,8 +1284,13 @@ fn update_connection_inheritance(
         (Some(_), None) => true,
         (None, _) => false,
     };
+    let generated_differs = match (generated_connection, local_connection) {
+        (Some(generated), Some(local)) => sdp_connection_cmp(generated, local) != 0,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
 
-    if !(user_changed || local_connection.is_none() || user_differs) {
+    if !(user_changed || local_connection.is_none() || user_differs || generated_differs) {
         return;
     }
 

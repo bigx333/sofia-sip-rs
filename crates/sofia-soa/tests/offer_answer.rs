@@ -454,7 +454,8 @@ fn rejected_offer_rolls_back_local_description_and_mappings() {
     // stream to be reused correctly by a subsequent offer once the
     // application withdraws the rejected video addition from its template.
     a.set_user_sdp("m=audio 5008 RTP/AVP 0 8\r\n").unwrap();
-    complete_roundtrip(&mut a, &mut b);
+    let (_, first_answer) = complete_roundtrip(&mut a, &mut b);
+    eprintln!("first answer:\n{first_answer}");
     assert_eq!(a.local_sdp().unwrap().media.len(), 1);
     assert!(!a.local_sdp().unwrap().media[0].rejected);
 }
@@ -1125,6 +1126,76 @@ fn changed_configured_local_address_updates_connection_without_rewriting_origin(
     assert_eq!(origin.id, first_origin.id);
     assert_eq!(origin.address, first_origin.address);
     assert!(origin.version > first_origin.version);
+    assert_eq!(local.connection.as_ref().unwrap().address, "192.0.2.5");
+}
+
+#[test]
+fn media_level_only_address_change_is_used_for_later_added_stream() {
+    let mut a = endpoint(
+        "192.0.2.4",
+        "m=audio 5008 RTP/AVP 0 8\r\n\
+         c=IN IP4 192.0.2.4\r\n\
+         m=video 5006 RTP/AVP 96\r\n\
+         a=rtpmap:96 H264/90000\r\n",
+    );
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0 8\r\n");
+    complete_roundtrip(&mut b, &mut a);
+    assert_eq!(a.local_sdp().unwrap().media.len(), 1);
+    assert!(a.local_sdp().unwrap().connection.is_none());
+
+    a.update_config(|config| config.local_address = Some("192.0.2.5".to_owned()));
+    complete_roundtrip(&mut b, &mut a);
+    assert_eq!(a.local_sdp().unwrap().media.len(), 1);
+    assert!(a.local_sdp().unwrap().connection.is_none());
+
+    b.set_user_sdp(
+        "m=audio 5004 RTP/AVP 0 8\r\n\
+         m=video 5004 RTP/AVP 96\r\n\
+         a=rtpmap:96 H264/90000\r\n",
+    )
+    .unwrap();
+    complete_roundtrip(&mut b, &mut a);
+
+    let local = a.local_sdp().unwrap();
+    assert_eq!(local.media.len(), 2);
+    assert!(local.media[1].connections.is_empty());
+    assert_eq!(local.connection.as_ref().unwrap().address, "192.0.2.5");
+}
+
+#[test]
+fn stale_session_connection_is_refreshed_when_a_new_stream_needs_it() {
+    let video = "m=video 5006 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n";
+    let mut a = endpoint("192.0.2.4", &format!("m=audio 5008 RTP/AVP 0 8\r\n{video}"));
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0 8\r\n");
+    complete_roundtrip(&mut b, &mut a);
+    assert_eq!(
+        a.local_sdp().unwrap().connection.as_ref().unwrap().address,
+        "192.0.2.4"
+    );
+
+    a.set_user_sdp(&format!(
+        "m=audio 5008 RTP/AVP 0 8\r\nc=IN IP4 192.0.2.4\r\n{video}"
+    ))
+    .unwrap();
+    complete_roundtrip(&mut b, &mut a);
+    a.update_config(|config| config.local_address = Some("192.0.2.5".to_owned()));
+    complete_roundtrip(&mut b, &mut a);
+    assert_eq!(
+        a.local_sdp().unwrap().connection.as_ref().unwrap().address,
+        "192.0.2.4"
+    );
+
+    b.set_user_sdp(
+        "m=audio 5004 RTP/AVP 0 8\r\n\
+         m=video 5004 RTP/AVP 96\r\n\
+         a=rtpmap:96 H264/90000\r\n",
+    )
+    .unwrap();
+    complete_roundtrip(&mut b, &mut a);
+
+    let local = a.local_sdp().unwrap();
+    assert_eq!(local.media.len(), 2);
+    assert!(local.media[1].connections.is_empty());
     assert_eq!(local.connection.as_ref().unwrap().address, "192.0.2.5");
 }
 
