@@ -269,10 +269,17 @@ pub fn url_sanitize(url: &mut Url) -> Result<(), UrlError> {
 
     // Compare byte prefixes like upstream strncasecmp(): slicing a &str at
     // byte 4 would panic when a multibyte character straddles the boundary.
-    if host.as_bytes().get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"ftp.")) {
+    if host
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"ftp."))
+    {
         url.set_scheme(UrlScheme::Ftp);
         url.root = true;
-    } else if host.as_bytes().get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"www."))
+    } else if host
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"www."))
         || url.path.is_some()
     {
         url.set_scheme(UrlScheme::Http);

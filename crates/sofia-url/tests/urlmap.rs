@@ -136,22 +136,44 @@ fn urlmap_mixed_ip_and_hostname_routes_stay_reachable() {
     // 2.0.0.1 < 10.0.0.1, but against the host name "5" text ordering gives
     // 10.0.0.1 < 5 < 2.0.0.1. The map keys use a total-order refinement so
     // every inserted route stays reachable regardless of insertion order.
-    let hosts = ["2.0.0.1", "10.0.0.1", "5", "abc", "[::1]", "127.0.0.1", "zzz"];
+    let hosts = [
+        "2.0.0.1",
+        "10.0.0.1",
+        "5",
+        "abc",
+        "[::1]",
+        "127.0.0.1",
+        "zzz",
+    ];
 
     for shift in 0..hosts.len() {
         let mut map = UrlMap::new();
-        for (index, host) in hosts.iter().cycle().skip(shift).take(hosts.len()).enumerate() {
-            map.insert_parsed(&format!("http://{host}/"), index).unwrap();
+        for (index, host) in hosts
+            .iter()
+            .cycle()
+            .skip(shift)
+            .take(hosts.len())
+            .enumerate()
+        {
+            map.insert_parsed(&format!("http://{host}/"), index)
+                .unwrap();
         }
         assert_eq!(map.len(), hosts.len());
-        for (index, host) in hosts.iter().cycle().skip(shift).take(hosts.len()).enumerate() {
+        for (index, host) in hosts
+            .iter()
+            .cycle()
+            .skip(shift)
+            .take(hosts.len())
+            .enumerate()
+        {
             assert_eq!(
                 map.find_parsed(&format!("http://{host}/"), false).unwrap(),
                 Some(&index),
                 "host {host} unreachable after shifted insertion {shift}"
             );
             assert_eq!(
-                map.find_parsed(&format!("http://{host}/child"), true).unwrap(),
+                map.find_parsed(&format!("http://{host}/child"), true)
+                    .unwrap(),
                 Some(&index),
                 "host {host} prefix lookup failed after shifted insertion {shift}"
             );
