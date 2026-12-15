@@ -263,6 +263,26 @@ fn user_direction_preferences_constrain_answers_and_processed_modes() {
 }
 
 #[test]
+fn recvonly_templates_and_answers_never_enable_sending() {
+    let mut a = endpoint("127.0.0.2", "m=audio 5008 RTP/AVP 0 8\r\n");
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0 8\r\na=recvonly\r\n");
+
+    complete_roundtrip(&mut a, &mut b);
+    assert_eq!(
+        b.local_sdp().unwrap().media[0].mode,
+        sofia_sdp::SdpMode::RECVONLY
+    );
+    assert_eq!(
+        a.local_sdp().unwrap().media[0].mode,
+        sofia_sdp::SdpMode::SENDONLY
+    );
+    assert_eq!(a.is_audio_active(), SoaMediaActivity::SendOnly);
+    assert_eq!(a.is_remote_audio_active(), SoaMediaActivity::SendOnly);
+    assert_eq!(b.is_audio_active(), SoaMediaActivity::RecvOnly);
+    assert_eq!(b.is_remote_audio_active(), SoaMediaActivity::RecvOnly);
+}
+
+#[test]
 fn media_specific_hold_affects_only_the_named_media_type() {
     let mut a = endpoint(
         "127.0.0.2",

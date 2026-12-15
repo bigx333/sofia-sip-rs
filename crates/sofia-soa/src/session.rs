@@ -1770,11 +1770,9 @@ fn mode_set(
             SdpMode::INACTIVE
         };
         if let Some(remote_media) = remote_media {
-            send_mode = if remote_media.mode.contains(SdpMode::RECVONLY) {
-                SdpMode::SENDONLY
-            } else {
-                SdpMode::INACTIVE
-            };
+            if !remote_media.mode.contains(SdpMode::RECVONLY) {
+                send_mode = SdpMode::INACTIVE;
+            }
         }
 
         let mut receive_mode = if user_media.mode.contains(SdpMode::RECVONLY) {
@@ -1782,6 +1780,11 @@ fn mode_set(
         } else {
             SdpMode::INACTIVE
         };
+        if let Some(remote_media) = remote_media {
+            if !remote_media.mode.contains(SdpMode::SENDONLY) {
+                receive_mode = SdpMode::INACTIVE;
+            }
+        }
 
         if remote_media.is_some_and(|remote_media| remote_media.mode == SdpMode::INACTIVE)
             || inactive_all
