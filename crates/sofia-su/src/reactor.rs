@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::runtime::{Handle, Runtime};
+use tokio::runtime::{Handle, Runtime, RuntimeFlavor};
 use tokio::sync::watch;
 use tokio::time::{self, Instant};
 
@@ -116,10 +116,22 @@ impl SuRoot {
     /// This is intended for synchronous applications and tests.  As with
     /// Tokio's own `block_on`, it must not be called from a thread already
     /// executing an async runtime context.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called within an asynchronous execution context, when the
+    /// future panics, or when this root borrows a current-thread runtime.
+    /// Tokio does not let `Handle::block_on` drive that runtime's timers and
+    /// I/O, so accepting the call could suspend the future forever.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         if let Some(runtime) = &self.runtime {
             runtime.block_on(future)
         } else {
+            assert!(
+                self.handle.runtime_flavor() != RuntimeFlavor::CurrentThread,
+                "SuRoot::block_on cannot drive a borrowed current-thread runtime; \
+                 await the future or use SuRoot::owned"
+            );
             self.handle.block_on(future)
         }
     }

@@ -182,3 +182,24 @@ fn owned_su_root_can_block_on_futures() {
     });
     assert_eq!(value, 42);
 }
+
+#[test]
+fn borrowed_current_thread_root_rejects_block_on() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let root = runtime.block_on(async { SuRoot::current().unwrap() });
+    assert!(!root.owns_runtime());
+
+    // Handle::block_on cannot drive a current-thread runtime's timer and I/O
+    // drivers.  SuRoot must reject that unsupported use instead of suspending
+    // the future indefinitely when no other thread is driving the runtime.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        root.block_on(async {
+            let timer = SuTimer::oneshot(Duration::from_millis(1));
+            timer.wait().await.unwrap();
+        });
+    }));
+    assert!(result.is_err());
+}
