@@ -19,9 +19,11 @@ use crate::input::{byte_at, c_prefix, map_bnf_input, BnfInput};
 ///
 /// When canonization rewrites the token, `canonized_len` is the length of its
 /// canonical representation. If that representation is shorter than
-/// `consumed`, a NUL byte is written at `canonized_len`, exactly as the C
-/// scanner terminates the rewritten C string. If no rewrite is needed,
-/// `canonized_len == consumed` and no terminator is added.
+/// `consumed`, a NUL byte occurs at `canonized_len`, exactly where the
+/// rewritten C string first terminates. If no rewrite is needed,
+/// `canonized_len == consumed` and no terminator is added. Upstream embedded
+/// IPv4 canonization can copy a NUL before a reinserted IPv6-reference bracket;
+/// in that edge case the visible prefix ends before that bracket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanOutcome {
     /// Number of bytes consumed in the original input.
@@ -526,7 +528,12 @@ pub fn scan_ip6_reference(input: &mut [u8]) -> Option<ScanOutcome> {
         input[internal_len + 2] = 0;
     }
 
-    Some(ScanOutcome::new(consumed, canonical.visible_len + 2, true))
+    let visible_len = input[..consumed]
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(consumed);
+
+    Some(ScanOutcome::new(consumed, visible_len, true))
 }
 
 /// Returns the length of a valid IPv4 address, IPv6 address, or bracketed

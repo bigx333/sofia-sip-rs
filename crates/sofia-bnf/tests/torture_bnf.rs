@@ -233,6 +233,22 @@ fn torture_ip6_scanning_errors() {
 }
 
 #[test]
+fn ipv6_reference_canonized_len_stops_at_first_nul() {
+    // This matches upstream byte mutation exactly: the embedded IPv4 tail is
+    // compacted before the bracket is reinserted, so the bracket can be after
+    // the first NUL and therefore outside the visible C string.
+    let input = "[::255.00.0.0],";
+    let mut buffer = input.as_bytes().to_vec();
+    let outcome = scan_ip6_reference(&mut buffer).expect("valid IPv6 reference");
+
+    assert_eq!(outcome.consumed, 14);
+    assert_eq!(outcome.canonized_len, 12);
+    assert_eq!(&buffer[..outcome.canonized_len], b"[::255.0.0.0");
+    assert_eq!(buffer[outcome.canonized_len], 0);
+    assert_eq!(buffer[outcome.consumed], b',');
+}
+
+#[test]
 fn torture_ip6_reference_scanning_errors() {
     assert_scan_error(
         scan_ip6_reference,
