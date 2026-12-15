@@ -136,10 +136,11 @@ impl<T> UrlMap<T> {
     /// Finds a route, optionally relaxing the path at slash boundaries.
     ///
     /// Exact matching always takes precedence. Relative lookup then tries
-    /// progressively shorter prefixes ending at `/`, followed by the empty
-    /// path. This reproduces the intended routing behavior of upstream
-    /// `url_map_find()` without its hanging edge case for a missing exact
-    /// route whose lookup path ends in `/`.
+    /// every slash-terminated proper prefix of the path, longest first,
+    /// followed by the empty path. This reproduces the intended routing
+    /// behavior of upstream `url_map_find()`, whose truncation loop yields
+    /// the same sequence for paths not ending in `/` but never terminates
+    /// for the others.
     #[must_use]
     pub fn find(&self, url: &Url, relative: bool) -> Option<&T> {
         self.find_entry(url, relative).map(|(_, value)| value)
@@ -156,24 +157,32 @@ impl<T> UrlMap<T> {
             return None;
         }
 
-        let mut path = key.path().to_owned();
-        while !path.is_empty() {
-            if path.ends_with('/') {
-                // Upstream tries the same path again here and never makes
-                // progress. Skip the duplicate candidate and continue at the
-                // preceding slash boundary instead.
-                path.pop();
+        // End offsets (slash inclusive) of every slash-terminated proper
+        // prefix, longest first. Upstream truncates at the final slash each
+        // round; enumerating the prefixes directly terminates even for
+        // consecutive or trailing slashes, where upstream's loop never
+        // makes progress, while still visiting every parent route.
+        let path = key.path();
+        let mut ends: Vec<usize> = path
+            .bytes()
+            .enumerate()
+            .filter_map(|(index, byte)| (byte == b'/').then_some(index + 1))
+            .collect();
+        if ends.last() == Some(&path.len()) {
+            ends.pop();
+        }
+        ends.reverse();
+        let candidates = ends
+            .iter()
+            .map(|&end| &path[..end])
+            .chain(std::iter::once(""));
+
+        for candidate_path in candidates {
+            if candidate_path == path {
                 continue;
             }
-
-            if let Some(slash) = path.rfind('/') {
-                path.truncate(slash + 1);
-            } else {
-                path.clear();
-            }
-
             let mut candidate_url = key.url.clone();
-            candidate_url.path = Some(path.clone());
+            candidate_url.path = Some(candidate_path.to_owned());
             let candidate = UrlMapKey::new(candidate_url);
             if let Some((key, value)) = self.entries.get_key_value(&candidate) {
                 return Some((&key.url, value));

@@ -96,6 +96,41 @@ fn urlmap_trailing_slash_lookup_does_not_hang() {
 }
 
 #[test]
+fn urlmap_consecutive_slash_lookup_visits_parent_routes() {
+    let mut map = UrlMap::new();
+    map.insert_parsed("http://host/aa/", 1).unwrap();
+    map.insert_parsed("http://host/", 2).unwrap();
+
+    // The empty last segment is relaxed away like any other segment: the
+    // lookup for /aa// reaches the /aa/ prefix route, and // reaches the /
+    // route.
+    assert_eq!(map.find_parsed("http://host/aa//", true).unwrap(), Some(&1));
+    assert_eq!(map.find_parsed("http://host//", true).unwrap(), Some(&2));
+
+    // With no matching prefix the empty path is the authority-wide fallback.
+    let mut fallback = UrlMap::new();
+    fallback.insert_parsed("http://host", 0).unwrap();
+    assert_eq!(
+        fallback.find_parsed("http://host/aa//", true).unwrap(),
+        Some(&0)
+    );
+    assert_eq!(
+        fallback.find_parsed("http://host//", true).unwrap(),
+        Some(&0)
+    );
+    assert_eq!(
+        fallback.find_parsed("http://host/aa/bb", true).unwrap(),
+        Some(&0)
+    );
+
+    // A bare slash lookup relaxes to the empty path as well.
+    assert_eq!(
+        fallback.find_parsed("http://host/", true).unwrap(),
+        Some(&0)
+    );
+}
+
+#[test]
 fn urlmap_insert_replaces_and_returns_old_value() {
     let mut map = UrlMap::new();
     assert_eq!(map.insert_parsed("http://host/aa/", 1).unwrap(), None);
