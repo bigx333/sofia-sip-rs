@@ -300,7 +300,8 @@ async fn handle_datagram(
 
     let destination = response_address.unwrap_or(peer);
     let change_request = change_request_attribute(&request).unwrap_or_default();
-    let response_socket = select_response_socket(inner, mini_socket, change_request, peer).await;
+    let (response_socket, response_source) =
+        select_response_socket(inner, mini_socket, change_request, destination).await;
 
     let mut response =
         StunMessage::with_transaction_id(StunMessageType::BindingResponse, request.transaction_id);
@@ -309,9 +310,10 @@ async fn handle_datagram(
         response.push_attribute(StunAttribute::XorMappedAddress(peer));
     }
     if !request.is_rfc5389() {
-        response.push_attribute(StunAttribute::SourceAddress(response_socket.local_addr));
-        if let Some(changed_socket) = changed_address_socket(inner, mini_socket, peer).await {
-            response.push_attribute(StunAttribute::ChangedAddress(changed_socket.local_addr));
+        response.push_attribute(StunAttribute::SourceAddress(response_source));
+        if let Some(changed_address) = changed_address_socket(inner, mini_socket, destination).await
+        {
+            response.push_attribute(StunAttribute::ChangedAddress(changed_address));
         }
     }
     if response_address.is_some() {
@@ -392,20 +394,20 @@ async fn effective_response_address(socket: &MiniSocket, peer: SocketAddr) -> Op
 async fn changed_address_socket(
     inner: &MiniServerInner,
     current: &Arc<MiniSocket>,
-    peer: SocketAddr,
-) -> Option<Arc<MiniSocket>> {
-    let current_addr = effective_response_address(current, peer)
+    destination: SocketAddr,
+) -> Option<SocketAddr> {
+    let current_addr = effective_response_address(current, destination)
         .await
         .unwrap_or_else(|| canonicalize_sockaddr(current.local_addr));
     for candidate in sockets(inner) {
-        let Some(candidate_addr) = effective_response_address(&candidate, peer).await else {
+        let Some(candidate_addr) = effective_response_address(&candidate, destination).await else {
             continue;
         };
         if candidate_addr.is_ipv4() == current_addr.is_ipv4()
             && candidate_addr.ip() != current_addr.ip()
             && candidate_addr.port() != current_addr.port()
         {
-            return Some(candidate);
+            return Some(candidate_addr);
         }
     }
     None
@@ -415,17 +417,17 @@ async fn select_response_socket(
     inner: &MiniServerInner,
     current: &Arc<MiniSocket>,
     change_request: ChangeRequest,
-    peer: SocketAddr,
-) -> Arc<MiniSocket> {
-    if !change_request.change_ip() && !change_request.change_port() {
-        return current.clone();
-    }
-
-    let current_addr = effective_response_address(current, peer)
+    destination: SocketAddr,
+) -> (Arc<MiniSocket>, SocketAddr) {
+    let current_addr = effective_response_address(current, destination)
         .await
         .unwrap_or_else(|| canonicalize_sockaddr(current.local_addr));
+    if !change_request.change_ip() && !change_request.change_port() {
+        return (current.clone(), current_addr);
+    }
+
     for candidate in sockets(inner) {
-        let Some(candidate_addr) = effective_response_address(&candidate, peer).await else {
+        let Some(candidate_addr) = effective_response_address(&candidate, destination).await else {
             continue;
         };
         if candidate_addr == current_addr || candidate_addr.is_ipv4() != current_addr.is_ipv4() {
@@ -435,11 +437,11 @@ async fn select_response_socket(
         let port_differs = candidate_addr.port() != current_addr.port();
         if ip_differs == change_request.change_ip() && port_differs == change_request.change_port()
         {
-            return candidate;
+            return (candidate, candidate_addr);
         }
     }
 
-    current.clone()
+    (current.clone(), current_addr)
 }
 
 fn unknown_comprehension_required(request: &StunMessage) -> Vec<u16> {

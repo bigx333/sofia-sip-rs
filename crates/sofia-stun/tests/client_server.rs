@@ -478,6 +478,23 @@ async fn mini_server_advertises_ipv4_changed_address_on_a_dual_stack_listener() 
 }
 
 #[tokio::test]
+async fn mini_server_reports_the_effective_source_on_a_dual_stack_listener() {
+    let server = StunMiniServer::bind(any6(0)).await.unwrap();
+    let server_port = server.local_addr().unwrap().port();
+    let server_v4_address = loopback(server_port);
+    let mut client_config = fast_config();
+    client_config.wire_format = StunWireFormat::Rfc3489;
+    client_config.fingerprint = false;
+    let client = StunClient::bind_with_config(loopback(0), client_config)
+        .await
+        .unwrap();
+
+    let discovery = client.binding_request(server_v4_address).await.unwrap();
+
+    assert_eq!(discovery.source_address, Some(loopback(server_port)));
+}
+
+#[tokio::test]
 async fn mini_server_omits_same_ip_changed_address_on_a_dual_stack_listener() {
     let server = StunMiniServer::bind(any6(0)).await.unwrap();
     let server_v4_address = loopback(server.local_addr().unwrap().port());
