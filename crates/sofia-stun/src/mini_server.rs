@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
+use sofia_su::net::canonicalize_sockaddr;
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -333,14 +334,17 @@ fn changed_address_socket(
     inner: &MiniServerInner,
     current: &Arc<MiniSocket>,
 ) -> Option<Arc<MiniSocket>> {
+    let current_addr = canonicalize_sockaddr(current.local_addr);
     inner
         .sockets
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
         .find(|candidate| {
-            candidate.local_addr.ip() != current.local_addr.ip()
-                && candidate.local_addr.port() != current.local_addr.port()
+            let candidate_addr = canonicalize_sockaddr(candidate.local_addr);
+            candidate_addr.is_ipv4() == current_addr.is_ipv4()
+                && candidate_addr.ip() != current_addr.ip()
+                && candidate_addr.port() != current_addr.port()
         })
         .map(|candidate| (*candidate).clone())
 }
@@ -359,12 +363,14 @@ fn select_response_socket(
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
+    let current_addr = canonicalize_sockaddr(current.local_addr);
     for candidate in sockets.iter() {
-        if candidate.local_addr == current.local_addr {
+        let candidate_addr = canonicalize_sockaddr(candidate.local_addr);
+        if candidate_addr == current_addr || candidate_addr.is_ipv4() != current_addr.is_ipv4() {
             continue;
         }
-        let ip_differs = candidate.local_addr.ip() != current.local_addr.ip();
-        let port_differs = candidate.local_addr.port() != current.local_addr.port();
+        let ip_differs = candidate_addr.ip() != current_addr.ip();
+        let port_differs = candidate_addr.port() != current_addr.port();
         if ip_differs == change_request.change_ip() && port_differs == change_request.change_port()
         {
             return candidate.clone();
