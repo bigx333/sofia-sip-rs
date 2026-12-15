@@ -8,5 +8,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bytes.workspace = true
+rand.workspace = true
 sofia-su = { workspace = true }
 sofia-url = { workspace = true }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
