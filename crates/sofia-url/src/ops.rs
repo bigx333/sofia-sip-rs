@@ -229,10 +229,14 @@ pub fn url_sanitize(url: &mut Url) -> Result<(), UrlError> {
         return Err(UrlError::SanitizeWithoutHost);
     };
 
-    if host.len() >= 4 && host[..4].eq_ignore_ascii_case("ftp.") {
+    // Compare byte prefixes like upstream strncasecmp(): slicing a &str at
+    // byte 4 would panic when a multibyte character straddles the boundary.
+    if host.as_bytes().get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"ftp.")) {
         url.set_scheme(UrlScheme::Ftp);
         url.root = true;
-    } else if (host.len() >= 4 && host[..4].eq_ignore_ascii_case("www.")) || url.path.is_some() {
+    } else if host.as_bytes().get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"www."))
+        || url.path.is_some()
+    {
         url.set_scheme(UrlScheme::Http);
         url.root = true;
     } else {

@@ -348,6 +348,12 @@ fn sanitize_edge_cases() {
     url_sanitize(&mut fragment_only).unwrap();
     assert_eq!(fragment_only.scheme, UrlScheme::Sip);
 
+    // Multibyte hostnames must not panic the prefix probe: `é` straddles
+    // byte 4 in "abcé.example".
+    let mut unicode = parse("abcé.example");
+    url_sanitize(&mut unicode).unwrap();
+    assert_eq!(unicode.scheme, UrlScheme::Sip);
+
     // Case-insensitive ftp./www. prefixes.
     let mut ftp = parse("FTP.example.com");
     url_sanitize(&mut ftp).unwrap();
