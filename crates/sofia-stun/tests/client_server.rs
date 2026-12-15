@@ -317,7 +317,7 @@ async fn mini_server_honors_change_request_with_an_alternate_socket() {
     let alternate_address = server.add_socket(alternate_socket).unwrap();
     let socket = UdpSocket::bind(loopback(0)).await.unwrap();
 
-    let request = StunMessage::binding_request()
+    let request = StunMessage::new_legacy(StunMessageType::BindingRequest)
         .with_attribute(StunAttribute::ChangeRequest(ChangeRequest::new(true, true)));
     socket
         .send_to(
@@ -333,6 +333,10 @@ async fn mini_server_honors_change_request_with_an_alternate_socket() {
 
     assert_eq!(peer, alternate_address);
     assert_eq!(response.message_type, StunMessageType::BindingResponse);
+    assert!(response
+        .attributes
+        .iter()
+        .any(|attribute| matches!(attribute, StunAttribute::SourceAddress(address) if *address == alternate_address)));
     assert!(response
         .attributes
         .iter()
