@@ -5,7 +5,7 @@
 //! CHANGE-REQUEST source-port/source-IP variations, while remaining small and
 //! deterministic enough for loopback integration tests.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
@@ -299,7 +299,7 @@ async fn handle_datagram(
 
     let destination = response_address.unwrap_or(peer);
     let change_request = change_request_attribute(&request).unwrap_or_default();
-    let response_socket = select_response_socket(inner, mini_socket, change_request, peer);
+    let response_socket = select_response_socket(inner, mini_socket, change_request, peer).await;
 
     let mut response =
         StunMessage::with_transaction_id(StunMessageType::BindingResponse, request.transaction_id);
@@ -309,7 +309,7 @@ async fn handle_datagram(
     }
     if !request.is_rfc5389() {
         response.push_attribute(StunAttribute::SourceAddress(response_socket.local_addr));
-        if let Some(changed_socket) = changed_address_socket(inner, mini_socket, peer) {
+        if let Some(changed_socket) = changed_address_socket(inner, mini_socket, peer).await {
             response.push_attribute(StunAttribute::ChangedAddress(changed_socket.local_addr));
         }
     }
@@ -330,10 +330,6 @@ async fn handle_datagram(
     .await
 }
 
-fn same_network_family(left: SocketAddr, right: SocketAddr) -> bool {
-    canonicalize_sockaddr(left).is_ipv4() == canonicalize_sockaddr(right).is_ipv4()
-}
-
 fn destination_for_socket(socket: &MiniSocket, destination: SocketAddr) -> SocketAddr {
     match (socket.local_addr, destination) {
         (SocketAddr::V4(_), _) => canonicalize_sockaddr(destination),
@@ -345,27 +341,87 @@ fn destination_for_socket(socket: &MiniSocket, destination: SocketAddr) -> Socke
     }
 }
 
-fn changed_address_socket(
-    inner: &MiniServerInner,
-    current: &Arc<MiniSocket>,
-    peer: SocketAddr,
-) -> Option<Arc<MiniSocket>> {
-    let current_addr = canonicalize_sockaddr(current.local_addr);
+fn sockets(inner: &MiniServerInner) -> Vec<Arc<MiniSocket>> {
     inner
         .sockets
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
-        .find(|candidate| {
-            let candidate_addr = canonicalize_sockaddr(candidate.local_addr);
-            same_network_family(candidate_addr, peer)
-                && candidate_addr.ip() != current_addr.ip()
-                && candidate_addr.port() != current_addr.port()
-        })
-        .map(|candidate| (*candidate).clone())
+        .map(|socket| (*socket).clone())
+        .collect()
 }
 
-fn select_response_socket(
+fn with_preserved_ipv6_metadata(address: SocketAddr, port: u16) -> SocketAddr {
+    match address {
+        SocketAddr::V4(mut address) => {
+            address.set_port(port);
+            SocketAddr::V4(address)
+        }
+        SocketAddr::V6(mut address) => {
+            address.set_port(port);
+            SocketAddr::V6(address)
+        }
+    }
+}
+
+fn wildcard_probe_addresses(
+    local: SocketAddr,
+    peer: SocketAddr,
+) -> Option<(SocketAddr, SocketAddr)> {
+    let peer = canonicalize_sockaddr(peer);
+    match (local, peer) {
+        (SocketAddr::V4(_), SocketAddr::V4(peer)) => Some((
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+            SocketAddr::V4(peer),
+        )),
+        (SocketAddr::V6(_), SocketAddr::V4(peer)) => Some((
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+            SocketAddr::new(IpAddr::V6(peer.ip().to_ipv6_mapped()), peer.port()),
+        )),
+        (SocketAddr::V6(_), SocketAddr::V6(peer)) => Some((
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+            SocketAddr::V6(peer),
+        )),
+        _ => None,
+    }
+}
+
+async fn effective_response_address(socket: &MiniSocket, peer: SocketAddr) -> Option<SocketAddr> {
+    let local = canonicalize_sockaddr(socket.local_addr);
+    if !local.ip().is_unspecified() {
+        return Some(local);
+    }
+
+    let (bind_address, connect_address) = wildcard_probe_addresses(socket.local_addr, peer)?;
+    let probe = UdpSocket::bind(bind_address).await.ok()?;
+    probe.connect(connect_address).await.ok()?;
+    let inferred = canonicalize_sockaddr(probe.local_addr().ok()?);
+    Some(with_preserved_ipv6_metadata(inferred, local.port()))
+}
+
+async fn changed_address_socket(
+    inner: &MiniServerInner,
+    current: &Arc<MiniSocket>,
+    peer: SocketAddr,
+) -> Option<Arc<MiniSocket>> {
+    let current_addr = effective_response_address(current, peer)
+        .await
+        .unwrap_or_else(|| canonicalize_sockaddr(current.local_addr));
+    for candidate in sockets(inner) {
+        let Some(candidate_addr) = effective_response_address(&candidate, peer).await else {
+            continue;
+        };
+        if candidate_addr.is_ipv4() == current_addr.is_ipv4()
+            && candidate_addr.ip() != current_addr.ip()
+            && candidate_addr.port() != current_addr.port()
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+async fn select_response_socket(
     inner: &MiniServerInner,
     current: &Arc<MiniSocket>,
     change_request: ChangeRequest,
@@ -375,22 +431,21 @@ fn select_response_socket(
         return current.clone();
     }
 
-    let sockets = inner
-        .sockets
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-    let current_addr = canonicalize_sockaddr(current.local_addr);
-    for candidate in sockets.iter() {
-        let candidate_addr = canonicalize_sockaddr(candidate.local_addr);
-        if candidate_addr == current_addr || !same_network_family(candidate_addr, peer) {
+    let current_addr = effective_response_address(current, peer)
+        .await
+        .unwrap_or_else(|| canonicalize_sockaddr(current.local_addr));
+    for candidate in sockets(inner) {
+        let Some(candidate_addr) = effective_response_address(&candidate, peer).await else {
+            continue;
+        };
+        if candidate_addr == current_addr || candidate_addr.is_ipv4() != current_addr.is_ipv4() {
             continue;
         }
         let ip_differs = candidate_addr.ip() != current_addr.ip();
         let port_differs = candidate_addr.port() != current_addr.port();
         if ip_differs == change_request.change_ip() && port_differs == change_request.change_port()
         {
-            return candidate.clone();
+            return candidate;
         }
     }
 
