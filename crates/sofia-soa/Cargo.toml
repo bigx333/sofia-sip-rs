@@ -1,0 +1,13 @@
+[package]
+name = "sofia-soa"
+description = "SDP offer/answer session logic."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sofia-bnf = { workspace = true }
+sofia-sdp = { workspace = true }
+sofia-su = { workspace = true }

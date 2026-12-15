@@ -1,0 +1,14 @@
+[package]
+name = "sofia-http"
+description = "HTTP messages, headers, tags, and parsing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sofia-bnf = { workspace = true }
+sofia-msg = { workspace = true }
+sofia-su = { workspace = true }
+sofia-url = { workspace = true }

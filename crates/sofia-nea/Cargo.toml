@@ -1,0 +1,15 @@
+[package]
+name = "sofia-nea"
+description = "SIP event notification agent."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sofia-msg = { workspace = true }
+sofia-nta = { workspace = true }
+sofia-sip = { workspace = true }
+sofia-su = { workspace = true }
+sofia-url = { workspace = true }

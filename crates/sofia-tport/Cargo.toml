@@ -1,0 +1,15 @@
+[package]
+name = "sofia-tport"
+description = "Transport layer for UDP, TCP, TLS, and WebSocket signaling."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sofia-http = { workspace = true }
+sofia-msg = { workspace = true }
+sofia-stun = { workspace = true }
+sofia-su = { workspace = true }
+sofia-url = { workspace = true }

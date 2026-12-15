@@ -1,0 +1,28 @@
+[package]
+name = "sofia-sip-ua"
+description = "Umbrella crate re-exporting the Sofia SIP UA stack."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sofia-bnf = { workspace = true }
+sofia-features = { workspace = true }
+sofia-http = { workspace = true }
+sofia-ipt = { workspace = true }
+sofia-iptsec = { workspace = true }
+sofia-msg = { workspace = true }
+sofia-nea = { workspace = true }
+sofia-nta = { workspace = true }
+sofia-nth = { workspace = true }
+sofia-nua = { workspace = true }
+sofia-sdp = { workspace = true }
+sofia-sip = { workspace = true }
+sofia-soa = { workspace = true }
+sofia-sresolv = { workspace = true }
+sofia-stun = { workspace = true }
+sofia-su = { workspace = true }
+sofia-tport = { workspace = true }
+sofia-url = { workspace = true }

@@ -1,0 +1,92 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sofia-su",
+    "crates/sofia-features",
+    "crates/sofia-ipt",
+    "crates/sofia-sdp",
+    "crates/sofia-bnf",
+    "crates/sofia-url",
+    "crates/sofia-soa",
+    "crates/sofia-sresolv",
+    "crates/sofia-msg",
+    "crates/sofia-stun",
+    "crates/sofia-sip",
+    "crates/sofia-http",
+    "crates/sofia-tport",
+    "crates/sofia-nta",
+    "crates/sofia-nth",
+    "crates/sofia-nea",
+    "crates/sofia-iptsec",
+    "crates/sofia-nua",
+    "crates/sofia-sip-ua",
+    "crates/sofia-utils",
+]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.78"
+license = "LGPL-2.1-or-later"
+version = "0.1.0"
+
+[workspace.dependencies]
+# Internal crates
+sofia-su = { path = "crates/sofia-su", version = "0.1.0" }
+sofia-features = { path = "crates/sofia-features", version = "0.1.0" }
+sofia-ipt = { path = "crates/sofia-ipt", version = "0.1.0" }
+sofia-sdp = { path = "crates/sofia-sdp", version = "0.1.0" }
+sofia-bnf = { path = "crates/sofia-bnf", version = "0.1.0" }
+sofia-url = { path = "crates/sofia-url", version = "0.1.0" }
+sofia-soa = { path = "crates/sofia-soa", version = "0.1.0" }
+sofia-sresolv = { path = "crates/sofia-sresolv", version = "0.1.0" }
+sofia-msg = { path = "crates/sofia-msg", version = "0.1.0" }
+sofia-stun = { path = "crates/sofia-stun", version = "0.1.0" }
+sofia-sip = { path = "crates/sofia-sip", version = "0.1.0" }
+sofia-http = { path = "crates/sofia-http", version = "0.1.0" }
+sofia-tport = { path = "crates/sofia-tport", version = "0.1.0" }
+sofia-nta = { path = "crates/sofia-nta", version = "0.1.0" }
+sofia-nth = { path = "crates/sofia-nth", version = "0.1.0" }
+sofia-nea = { path = "crates/sofia-nea", version = "0.1.0" }
+sofia-iptsec = { path = "crates/sofia-iptsec", version = "0.1.0" }
+sofia-nua = { path = "crates/sofia-nua", version = "0.1.0" }
+sofia-sip-ua = { path = "crates/sofia-sip-ua", version = "0.1.0" }
+sofia-utils = { path = "crates/sofia-utils", version = "0.1.0" }
+
+# Error handling, serialization, and time
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+
+# Buffers, parsing, and collections
+bytes = "1"
+memchr = "2"
+percent-encoding = "2.3"
+indexmap = "2"
+bitflags = "2"
+hex = "0.4"
+base64 = "0.22"
+
+# Async runtime, networking, and observability
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+socket2 = "0.5"
+tracing = "0.1"
+
+# Randomness and identifiers
+rand = "0.8"
+uuid = { version = "1", features = ["v4"] }
+
+# Cryptography and TLS
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+rustls = "0.23"
+tokio-rustls = "0.26"
+webpki-roots = "0.26"
+rcgen = "0.13"
+
+# WebSocket transport and command-line tools
+tokio-tungstenite = "0.24"
+clap = { version = "4", features = ["derive"] }

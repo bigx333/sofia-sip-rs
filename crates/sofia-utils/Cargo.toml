@@ -1,0 +1,13 @@
+[package]
+name = "sofia-utils"
+description = "Command-line utilities ported from the upstream utils directory."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sofia-sip-ua = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }

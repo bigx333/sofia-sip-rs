@@ -1,0 +1,23 @@
+[package]
+name = "sofia-nua"
+description = "High-level SIP user-agent API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sofia-bnf = { workspace = true }
+sofia-iptsec = { workspace = true }
+sofia-msg = { workspace = true }
+sofia-nea = { workspace = true }
+sofia-nta = { workspace = true }
+sofia-sdp = { workspace = true }
+sofia-sip = { workspace = true }
+sofia-soa = { workspace = true }
+sofia-sresolv = { workspace = true }
+sofia-stun = { workspace = true }
+sofia-su = { workspace = true }
+sofia-tport = { workspace = true }
+sofia-url = { workspace = true }

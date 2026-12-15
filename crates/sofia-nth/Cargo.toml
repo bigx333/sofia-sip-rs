@@ -1,0 +1,15 @@
+[package]
+name = "sofia-nth"
+description = "HTTP transaction handling."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sofia-http = { workspace = true }
+sofia-msg = { workspace = true }
+sofia-su = { workspace = true }
+sofia-tport = { workspace = true }
+sofia-url = { workspace = true }
