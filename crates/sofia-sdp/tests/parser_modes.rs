@@ -475,6 +475,30 @@ fn extended_rtp_protocols_are_recognized() {
 }
 
 #[test]
+fn zero_port_media_preserves_bundle_and_codec_attributes() {
+    let input = "v=0\r\no=user 1 2 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\na=group:BUNDLE audio\r\nm=audio 0 UDP/TLS/RTP/SAVPF 96\r\na=bundle-only\r\na=mid:audio\r\na=rtpmap:96 opus/48000/2\r\na=fmtp:96 minptime=10\r\n";
+    let session = parse_sdp(input, SdpParseFlags::empty()).unwrap();
+    let media = &session.media[0];
+    assert!(media.rejected);
+    assert_eq!(media.mode, SdpMode::INACTIVE);
+    assert!(sdp_attribute_find(&media.attributes, "bundle-only").is_some());
+    assert_eq!(
+        sdp_attribute_find(&media.attributes, "mid")
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("audio")
+    );
+    assert_eq!(media.rtpmaps[0].encoding, "opus");
+    assert_eq!(media.rtpmaps[0].fmtp.as_deref(), Some("minptime=10"));
+
+    let printed = print_sdp(&session, SdpPrintFlags::empty()).unwrap();
+    assert!(printed.contains("a=bundle-only\r\n"));
+    assert!(printed.contains("a=mid:audio\r\n"));
+    assert!(printed.contains("a=rtpmap:96 opus/48000/2\r\n"));
+}
+
+#[test]
 fn non_rtp_formats_remain_formats() {
     let input = "v=0\r\no=user 1 2 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\nm=application 32416 udp wb\r\n";
     let session = parse_sdp(input, SdpParseFlags::empty()).unwrap();

@@ -917,21 +917,30 @@ fn parse_media_attr(text: &str, media: &mut SdpMedia, flags: SdpParseFlags) -> R
         .ok_or_else(|| "invalid attribute name".to_owned())?;
 
     if !flags.contains(SdpParseFlags::MODE_MANUAL) {
-        if media.port == 0 || name.eq_ignore_ascii_case("inactive") {
+        if name.eq_ignore_ascii_case("inactive") {
             media.mode = SdpMode::INACTIVE;
             return Ok(());
         }
         if name.eq_ignore_ascii_case("sendonly") {
-            media.mode = SdpMode::SENDONLY;
+            if media.port != 0 {
+                media.mode = SdpMode::SENDONLY;
+            }
             return Ok(());
         }
         if name.eq_ignore_ascii_case("recvonly") {
-            media.mode = SdpMode::RECVONLY;
+            if media.port != 0 {
+                media.mode = SdpMode::RECVONLY;
+            }
             return Ok(());
         }
         if name.eq_ignore_ascii_case("sendrecv") {
-            media.mode = SdpMode::SENDRECV;
+            if media.port != 0 {
+                media.mode = SdpMode::SENDRECV;
+            }
             return Ok(());
+        }
+        if media.port == 0 {
+            media.mode = SdpMode::INACTIVE;
         }
     }
 
