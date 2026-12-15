@@ -164,6 +164,44 @@ fn compare_all_component(a: Option<&String>, b: Option<&String>) -> Ordering {
     compare_nullable_bytes(a.map(String::as_str), b.map(String::as_str))
 }
 
+fn strict_host_cmp(a: Option<&str>, b: Option<&str>) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(a), Some(b)) => match (host_is_ip_address(a), host_is_ip_address(b)) {
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            _ => host_cmp(a, b),
+        },
+    }
+}
+
+/// Strict total-order URL comparison for ordered-map keys.
+///
+/// [`url_cmp`] cannot order a map: the wildcard scheme compares lazily equal
+/// to every other scheme, and `host_cmp` switching between numeric and text
+/// ordering for mixed IP/host-name pairs is not transitive (numerically
+/// `2.0.0.1` < `10.0.0.1`, but in text ordering `10.0.0.1` < `5` < `2.0.0.1`
+/// for the host name `5`). This comparison agrees with `url_cmp` wherever
+/// that comparison is transitive — in particular key equality is unchanged
+/// except for the pathological wildcard-scheme case — but is a total order:
+/// the wildcard scheme takes its upstream rank like any other, and an IP
+/// address sorts before a host name when exactly one side parses as one.
+pub(crate) fn strict_url_cmp(a: &Url, b: &Url) -> Ordering {
+    compare_type(a, b)
+        .then_with(|| {
+            if a.scheme.rank() <= -1 {
+                compare_unknown_scheme(a, b)
+            } else {
+                Ordering::Equal
+            }
+        })
+        .then_with(|| strict_host_cmp(a.host.as_deref(), b.host.as_deref()))
+        .then_with(|| compare_ports(a, b))
+        .then_with(|| compare_users(a, b))
+}
+
 /// Conservatively compares all URL components using upstream `url_cmp_all()`
 /// semantics. Unlike [`url_cmp`], wildcard URLs do not compare equal to
 /// non-wildcard URLs, and root/path/params/headers/fragment are significant.

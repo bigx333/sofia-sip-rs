@@ -3,14 +3,14 @@
 //! Upstream `urlmap.c` implements an intrusive red-black tree. Rust ownership
 //! makes an intrusive node representation unnecessary, so this module exposes
 //! the same routing semantics through a safe ordered map. Keys are ordered by
-//! upstream `url_cmp()` and then by exact path bytes; lookups optionally use
-//! slash-boundary prefix relaxation.
+//! a strict refinement of upstream `url_cmp()` and then by exact path bytes;
+//! lookups optionally use slash-boundary prefix relaxation.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::error::UrlError;
-use crate::ops::url_cmp;
+use crate::ops::strict_url_cmp;
 use crate::url::Url;
 
 #[derive(Debug, Clone)]
@@ -47,7 +47,13 @@ impl PartialOrd for UrlMapKey {
 
 impl Ord for UrlMapKey {
     fn cmp(&self, other: &Self) -> Ordering {
-        url_cmp(&self.url, &other.url)
+        // url_cmp() itself is unusable here: its lazy wildcard equality and
+        // its non-transitive mixed IP/host-name ordering violate the total
+        // order a binary search map requires, which would make insertion and
+        // lookup paths diverge and stored routes unreachable. strict_url_cmp
+        // preserves the upstream key-equality semantics in every case where
+        // they are coherent.
+        strict_url_cmp(&self.url, &other.url)
             .then_with(|| self.path().as_bytes().cmp(other.path().as_bytes()))
     }
 }
