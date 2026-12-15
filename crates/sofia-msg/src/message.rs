@@ -672,14 +672,20 @@ fn body_plan(
                 return Err(MsgError::InvalidHeader);
             }
 
+            // Transfer-Encoding is parsed as a critical header before the
+            // no-body status exemptions, so malformed values invalidate even
+            // 1xx/204/304 responses in upstream.
+            let transfer_items = transfer_encoding
+                .map(|te| transfer_encoding_items(&te.value))
+                .transpose()?;
+
             if let StartLine::Status { status, .. } = start_line {
                 if *status < 200 || *status == 204 || *status == 304 {
                     return Ok(BodyPlan::None);
                 }
             }
 
-            if let Some(te) = transfer_encoding {
-                let items = transfer_encoding_items(&te.value)?;
+            if let Some(items) = transfer_items {
                 if !first_transfer_encoding_is_identity(&items) {
                     return Ok(BodyPlan::Chunked);
                 }

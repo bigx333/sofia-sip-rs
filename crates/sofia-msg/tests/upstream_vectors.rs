@@ -1195,3 +1195,18 @@ fn http_single_token_version_is_accepted_but_sip_requires_slash() {
     )
     .is_err());
 }
+
+
+#[test]
+fn malformed_transfer_encoding_is_critical_even_without_body() {
+    assert!(MessageParser::parse_datagram(
+        ProtocolMode::Http,
+        b"HTTP/1.1 204 No Content\r\nTransfer-Encoding: \"unterminated\r\n\r\n",
+    )
+    .is_err());
+    assert!(MessageParser::parse_datagram(
+        ProtocolMode::Http,
+        b"HTTP/1.1 204 No Content\r\nTransfer-Encoding: identity\r\n\r\n",
+    )
+    .is_ok());
+}
