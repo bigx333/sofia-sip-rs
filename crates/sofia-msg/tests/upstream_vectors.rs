@@ -923,7 +923,8 @@ fn header_section_requires_empty_separator() {
 fn max_size_limits_only_incomplete_buffered_messages() {
     let mut parser = MessageParser::sip().with_max_size(8);
     let error = parser.feed(b"INVITE sip:a SIP/2.0\r\n").unwrap_err();
-    assert!(matches!(error, sofia_msg::MsgError::MessageTooLarge { .. }));
+    assert!(matches!(error.error, sofia_msg::MsgError::MessageTooLarge { .. }));
+    assert!(error.messages.is_empty());
 
     let wire = b"INVITE sip:a SIP/2.0\r\nContent-Length: 0\r\n\r\n";
     let mut parser = MessageParser::sip().with_max_size(8);
@@ -1241,4 +1242,17 @@ fn sip_compact_content_length_frames_body_by_default() {
     )
     .unwrap();
     assert!(msg.header(b"From").is_some());
+}
+
+
+#[test]
+fn pipeline_error_preserves_completed_messages() {
+    let valid = b"OPTIONS sip:a SIP/2.0\r\nContent-Length: 0\r\n\r\n";
+    let mut wire = valid.to_vec();
+    wire.extend_from_slice(b"GARBAGE\r\n");
+    let mut parser = MessageParser::sip();
+    let error = parser.feed(&wire).unwrap_err();
+    assert_eq!(error.messages.len(), 1);
+    assert!(error.messages[0].start_line.is_request());
+    assert!(matches!(error.error, sofia_msg::MsgError::InvalidStartLine));
 }

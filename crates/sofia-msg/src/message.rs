@@ -246,6 +246,32 @@ pub enum ProtocolMode {
     Fragment,
 }
 
+/// Error returned by incremental feeding when extraction fails.
+///
+/// Complete messages that were already extracted before the malformed input
+/// are preserved in [`MessageBatchError::messages`] instead of being lost.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{error}")]
+pub struct MessageBatchError {
+    /// Messages completed before the error. Their bytes have been consumed
+    /// from the parser buffer.
+    pub messages: Vec<RawMessage>,
+    /// Underlying framing error.
+    #[source]
+    pub error: MsgError,
+}
+
+impl MessageBatchError {
+    fn new(error: MsgError, messages: Vec<RawMessage>) -> Self {
+        Self { messages, error }
+    }
+
+    /// Splits the error into completed messages and the underlying error.
+    pub fn into_parts(self) -> (Vec<RawMessage>, MsgError) {
+        (self.messages, self.error)
+    }
+}
+
 /// A complete raw message with decoded body bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawMessage {
@@ -1074,9 +1100,12 @@ impl MessageParser {
     }
 
     /// Feeds one input chunk and returns every message completed by it.
-    pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<RawMessage>> {
+    pub fn feed(
+        &mut self,
+        chunk: &[u8],
+    ) -> std::result::Result<Vec<RawMessage>, MessageBatchError> {
         if self.eof {
-            return Err(MsgError::TrailingInput);
+            return Err(MessageBatchError::new(MsgError::TrailingInput, Vec::new()));
         }
         self.buffer.extend_from_slice(chunk);
         self.extract_available()
@@ -1084,12 +1113,15 @@ impl MessageParser {
 
     /// Marks end of stream and extracts final close-delimited or fragment
     /// messages. An incomplete fixed-length or chunked body is an error.
-    pub fn finish(&mut self) -> Result<Vec<RawMessage>> {
+    pub fn finish(&mut self) -> std::result::Result<Vec<RawMessage>, MessageBatchError> {
         self.eof = true;
         let messages = self.extract_available()?;
         self.discard_leading_lws();
         if !self.buffer.is_empty() {
-            return Err(MsgError::IncompleteMessage);
+            return Err(MessageBatchError::new(
+                MsgError::IncompleteMessage,
+                messages,
+            ));
         }
         Ok(messages)
     }
@@ -1099,7 +1131,9 @@ impl MessageParser {
         let mut parser = Self::new(mode);
         parser.buffer.extend_from_slice(input);
         parser.eof = true;
-        let mut messages = parser.extract_available()?;
+        let mut messages = parser
+            .extract_available()
+            .map_err(|error| error.error)?;
         parser.discard_leading_lws();
         if !parser.buffer.is_empty() {
             return Err(MsgError::IncompleteMessage);
@@ -1120,26 +1154,33 @@ impl MessageParser {
         }
     }
 
-    fn extract_available(&mut self) -> Result<Vec<RawMessage>> {
+    fn extract_available(&mut self) -> std::result::Result<Vec<RawMessage>, MessageBatchError> {
         let mut messages = Vec::new();
         loop {
             self.discard_leading_lws();
             if self.buffer.is_empty() {
                 break;
             }
-            match parse_one(
+            let outcome = match parse_one(
                 &self.buffer,
                 self.eof,
                 self.mode,
                 self.compact_expander.as_ref(),
-            )? {
+            ) {
+                Ok(outcome) => outcome,
+                Err(error) => return Err(MessageBatchError::new(error, messages)),
+            };
+            match outcome {
                 ParseOutcome::Incomplete => {
                     if let Some(max) = self.max_size {
                         if self.buffer.len() > max {
-                            return Err(MsgError::MessageTooLarge {
-                                size: self.buffer.len(),
-                                max,
-                            });
+                            return Err(MessageBatchError::new(
+                                MsgError::MessageTooLarge {
+                                    size: self.buffer.len(),
+                                    max,
+                                },
+                                messages,
+                            ));
                         }
                     }
                     break;
