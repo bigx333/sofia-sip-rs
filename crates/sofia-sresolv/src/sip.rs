@@ -166,10 +166,17 @@ impl SipTarget {
             )));
         };
 
-        let without_headers = rest.split('?').next().unwrap_or(rest);
+        // Userinfo is lexically part of the authority component and may
+        // itself contain ';' or '?' in SIP URIs. Remove it before looking
+        // for parameter or header delimiters; otherwise a user name such as
+        // "user;password" would be mistaken for the host.
+        let authority = rest
+            .split_once('@')
+            .map(|(_, after_userinfo)| after_userinfo)
+            .unwrap_or(rest);
+        let without_headers = authority.split('?').next().unwrap_or(authority);
         let mut sections = without_headers.split(';');
-        let hostport = sections.next().unwrap_or("").trim();
-        let hostpart = hostport.rsplit('@').next().unwrap_or(hostport).trim();
+        let hostpart = sections.next().unwrap_or("").trim();
         let (mut host, port) = parse_hostport(hostpart)?;
         let mut transport = None;
 
@@ -945,7 +952,7 @@ mod tests {
     #[test]
     fn parses_sip_uri_host_port_transport_and_maddr() {
         let target = SipTarget::parse(
-            "sip:user@example.com:5070;lr=1;transport=tcp;maddr=proxy.example.com?x=y",
+            "sip:user;password?x@example.com:5070;lr=1;transport=tcp;maddr=proxy.example.com?x=y",
         )
         .unwrap();
         assert_eq!(target.scheme, SipScheme::Sip);
