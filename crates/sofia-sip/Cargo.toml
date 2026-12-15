@@ -12,3 +12,5 @@ sofia-bnf = { workspace = true }
 sofia-msg = { workspace = true }
 sofia-su = { workspace = true }
 sofia-url = { workspace = true }
+bytes = { workspace = true }
+thiserror = { workspace = true }
