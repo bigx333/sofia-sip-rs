@@ -426,9 +426,11 @@ impl StunClient {
     }
 
     fn integrity_protected_response(message: &StunMessage) -> StunMessage {
-        let Some(integrity_index) = message.attributes.iter().position(|attribute| {
-            matches!(attribute, StunAttribute::MessageIntegrity(_))
-        }) else {
+        let Some(integrity_index) = message
+            .attributes
+            .iter()
+            .position(|attribute| matches!(attribute, StunAttribute::MessageIntegrity(_)))
+        else {
             return message.clone();
         };
         let mut protected = message.clone();
@@ -508,9 +510,9 @@ impl StunClient {
         options: BindingRequestOptions,
         wire_format: StunWireFormat,
         retransmission: RetransmissionConfig,
-    ) -> Result<StunDiscovery> {
+    ) -> Result<(StunDiscovery, SocketAddr)> {
         let request = self.make_binding_request_with_format(options, wire_format);
-        let (response, _peer) = self
+        let (response, peer) = self
             .exchange_unlocked(server, &request, retransmission)
             .await?;
         if let Some(error) = Self::error_response_error(&response) {
@@ -528,7 +530,7 @@ impl StunClient {
                 "binding response did not contain a mapped address".to_owned(),
             ));
         }
-        Ok(discovery)
+        Ok((discovery, peer))
     }
 
     async fn binding_unlocked_with_format(
@@ -544,6 +546,7 @@ impl StunClient {
             self.inner.config.retransmission,
         )
         .await
+        .map(|(discovery, _peer)| discovery)
     }
 
     async fn binding_unlocked(
@@ -592,7 +595,7 @@ impl StunClient {
         &self,
         server: SocketAddr,
         options: BindingRequestOptions,
-    ) -> Result<Option<StunDiscovery>> {
+    ) -> Result<Option<(StunDiscovery, SocketAddr)>> {
         let mut one_shot = self.inner.config.retransmission;
         one_shot.max_retries = 0;
         match self
@@ -604,7 +607,7 @@ impl StunClient {
             )
             .await
         {
-            Ok(discovery) => Ok(Some(discovery)),
+            Ok((discovery, peer)) => Ok(Some((discovery, peer))),
             Err(StunError::Timeout { .. }) | Err(StunError::ErrorResponse { .. }) => Ok(None),
             Err(error) => Err(error),
         }
@@ -630,7 +633,7 @@ impl StunClient {
             .nat_probe(primary_server, BindingRequestOptions::default())
             .await?
         {
-            Some(discovery) => discovery,
+            Some((discovery, _peer)) => discovery,
             None => {
                 return Ok(StunDiscovery {
                     nat_type: NatType::UdpBlocked,
@@ -643,7 +646,16 @@ impl StunClient {
             change_request: Some(ChangeRequest::new(true, true)),
             response_address: None,
         };
-        let second = self.nat_probe(primary_server, change_both).await?.is_some();
+        let second = self
+            .nat_probe(primary_server, change_both)
+            .await?
+            .is_some_and(|(_discovery, peer)| {
+                change_request_honored(
+                    change_both.change_request.unwrap_or_default(),
+                    primary_server,
+                    peer,
+                )
+            });
 
         if first.mapped_address == Some(self.local_addr()?) {
             first.nat_type = if second {
@@ -658,13 +670,22 @@ impl StunClient {
             change_request: Some(ChangeRequest::new(false, true)),
             response_address: None,
         };
-        let third = self.nat_probe(primary_server, change_port).await?.is_some();
+        let third = self
+            .nat_probe(primary_server, change_port)
+            .await?
+            .is_some_and(|(_discovery, peer)| {
+                change_request_honored(
+                    change_port.change_request.unwrap_or_default(),
+                    primary_server,
+                    peer,
+                )
+            });
 
         let consistency_server = first.changed_address.or(alternate_server);
         let mapping_consistent = if let Some(consistency_server) = consistency_server {
             self.nat_probe(consistency_server, BindingRequestOptions::default())
                 .await?
-                .map(|fourth| fourth.mapped_address == first.mapped_address)
+                .map(|(fourth, _peer)| fourth.mapped_address == first.mapped_address)
         } else {
             None
         };
@@ -848,6 +869,15 @@ impl StunClient {
         });
         StunKeepalive::new(task)
     }
+}
+
+fn change_request_honored(
+    change_request: ChangeRequest,
+    primary_server: SocketAddr,
+    peer: SocketAddr,
+) -> bool {
+    (peer.ip() != primary_server.ip()) == change_request.change_ip()
+        && (peer.port() != primary_server.port()) == change_request.change_port()
 }
 
 /// Guard for a spawned STUN keepalive task.

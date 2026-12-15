@@ -15,6 +15,10 @@ fn loopback(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
 }
 
+fn loopback2(port: u16) -> SocketAddr {
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), port)
+}
+
 fn fast_config() -> StunClientConfig {
     StunClientConfig {
         retransmission: RetransmissionConfig {
@@ -338,7 +342,7 @@ async fn mini_server_honors_change_request_with_an_alternate_socket() {
 #[tokio::test]
 async fn nat_discovery_classifies_loopback_as_open_internet() {
     let server = StunMiniServer::bind(loopback(0)).await.unwrap();
-    let alternate_socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let alternate_socket = UdpSocket::bind(loopback2(0)).await.unwrap();
     server.add_socket(alternate_socket).unwrap();
     let client = StunClient::bind_with_config(loopback(0), fast_config())
         .await
@@ -350,6 +354,23 @@ async fn nat_discovery_classifies_loopback_as_open_internet() {
         .unwrap();
 
     assert_eq!(discovery.nat_type, NatType::OpenInternet);
+}
+
+#[tokio::test]
+async fn nat_discovery_rejects_change_replies_from_an_unchanged_ip() {
+    let server = StunMiniServer::bind(loopback(0)).await.unwrap();
+    let alternate_socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    server.add_socket(alternate_socket).unwrap();
+    let client = StunClient::bind_with_config(loopback(0), fast_config())
+        .await
+        .unwrap();
+
+    let discovery = client
+        .discover_nat_type(server.local_addr().unwrap(), None)
+        .await
+        .unwrap();
+
+    assert_eq!(discovery.nat_type, NatType::SymmetricUdpFirewall);
 }
 
 #[tokio::test]
