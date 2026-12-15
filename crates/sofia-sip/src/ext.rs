@@ -965,8 +965,9 @@ pub struct Identity {
     pub alg: Option<Vec<u8>>,
     /// `ppt` parameter value.
     pub ppt: Option<Vec<u8>>,
-    /// Extension parameters after `ppt`, excluding the typed `info`, `alg`,
-    /// and `ppt` fields already exposed separately.
+    /// Parameters after `ppt`, as upstream exposes them. This may include
+    /// typed fields written in a non-canonical order; [`Identity::encode`]
+    /// suppresses only exact duplicates already emitted in typed form.
     pub params: Vec<MsgParam>,
 }
 
@@ -1013,6 +1014,16 @@ fn identity_param_parts(segment: &[u8]) -> (&[u8], Option<&[u8]>) {
     }
 }
 
+fn normalize_identity_param(segment: &[u8]) -> MsgParam {
+    let (name, value) = identity_param_parts(segment);
+    let mut normalized = name.to_vec();
+    if let Some(value) = value {
+        normalized.push(b'=');
+        normalized.extend_from_slice(value);
+    }
+    normalized
+}
+
 fn identity_angle_value(value: &[u8]) -> Option<Vec<u8>> {
     let open = value.iter().position(|byte| *byte == b'<')?;
     let close = value[open + 1..]
@@ -1052,26 +1063,15 @@ impl Identity {
 
         let mut params = Vec::new();
         if let Some(ppt_segment) = ppt_segment {
-            let mut extensions = Vec::new();
-            for &(start, end) in &segments[ppt_segment + 1..] {
-                let segment = trim_lws(&input[start..end]);
-                let (name, value) = identity_param_parts(segment);
-                let typed_field = value.is_some()
-                    && (name.eq_ignore_ascii_case(b"info")
-                        || name.eq_ignore_ascii_case(b"alg")
-                        || name.eq_ignore_ascii_case(b"ppt"));
-                if !typed_field {
-                    extensions.push(b';');
-                    extensions.extend_from_slice(segment);
-                }
-            }
-            if !extensions.is_empty() {
-                let (parsed, consumed) = parse_params(&extensions, 0)?;
-                if consumed != extensions.len() {
-                    return Err(SipError::TrailingInput);
-                }
-                params = parsed;
-            }
+            // Identity is a liberal extraction layer rather than a validated
+            // generic-param list: certificate URLs contain angle brackets and
+            // URI bytes outside upstream's parameter-value character class.
+            // Normalize whitespace without rejecting those wire parameters.
+            params = segments[ppt_segment + 1..]
+                .iter()
+                .map(|&(start, end)| normalize_identity_param(&input[start..end]))
+                .filter(|param| !param.is_empty())
+                .collect();
         }
 
         Ok(Self {
@@ -1082,6 +1082,26 @@ impl Identity {
             ppt,
             params,
         })
+    }
+
+    fn is_duplicate_typed_param(&self, param: &[u8]) -> bool {
+        let (name, value) = identity_param_parts(param);
+        let Some(value) = value else {
+            return false;
+        };
+        if name.eq_ignore_ascii_case(b"alg") {
+            return self.alg.as_deref() == Some(value);
+        }
+        if name.eq_ignore_ascii_case(b"ppt") {
+            return self.ppt.as_deref() == Some(value);
+        }
+        if name.eq_ignore_ascii_case(b"info") {
+            return self
+                .info
+                .as_ref()
+                .is_some_and(|info| identity_angle_value(value).as_ref() == Some(info));
+        }
+        false
     }
 
     /// Encodes in upstream's canonical digest/info/alg/ppt/extensions order.
@@ -1104,7 +1124,12 @@ impl Identity {
             out.extend_from_slice(b";ppt=");
             out.extend_from_slice(ppt);
         }
-        out.extend_from_slice(&encode_params(&self.params));
+        for param in &self.params {
+            if !param.is_empty() && !self.is_duplicate_typed_param(param) {
+                out.push(b';');
+                out.extend_from_slice(param);
+            }
+        }
         out
     }
 }
