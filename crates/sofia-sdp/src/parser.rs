@@ -223,7 +223,10 @@ fn parse_session_text(input: &str, flags: SdpParseFlags) -> Result<SdpSession, S
 
         let field = text.as_bytes()[0];
         let mut rest = &text[2..];
-        if !strict {
+        // RFC 4566 defines s= and i= as free text. In particular, "s= " is
+        // the recommended unnamed-session representation, so their leading
+        // whitespace is significant and must not be canonicalized away.
+        if !strict && !matches!(field, b's' | b'i') {
             rest = rest.trim_start_matches([' ', '\t']);
         }
 

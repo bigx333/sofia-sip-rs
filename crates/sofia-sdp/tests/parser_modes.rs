@@ -31,6 +31,19 @@ fn strict_mode_requires_subject_and_time() {
 }
 
 #[test]
+fn text_fields_preserve_significant_leading_whitespace() {
+    let input = STRICT_VALID.replace("s=session\r\n", "s= \r\ni=  details\r\n");
+    for flags in [SdpParseFlags::empty(), SdpParseFlags::STRICT] {
+        let session = parse_sdp(&input, flags).unwrap();
+        assert_eq!(session.subject.as_deref(), Some(" "));
+        assert_eq!(session.information.as_deref(), Some("  details"));
+        let printed = print_sdp(&session, SdpPrintFlags::empty()).unwrap();
+        assert!(printed.contains("s= \r\n"));
+        assert!(printed.contains("i=  details\r\n"));
+    }
+}
+
+#[test]
 fn strict_mode_validates_connection_address_literals() {
     for address in ["192.0.2.1", "media.example.com", "2001:db8::1"] {
         let addr_type = if address.contains(':') { "IP6" } else { "IP4" };
