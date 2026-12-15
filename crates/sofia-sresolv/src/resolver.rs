@@ -83,22 +83,9 @@ impl SresResolver {
     ) -> Result<Vec<ResourceRecord>, SresError> {
         let canonical = canonicalize_domain(name)?;
 
-        if matches!(qtype, RecordType::A | RecordType::Aaaa) {
-            let ipv6 = qtype == RecordType::Aaaa;
-            let host_addresses = self.config.hosts.lookup_family(&canonical, ipv6);
-            if !host_addresses.is_empty() {
-                debug!(%canonical, %qtype, "answering address query from hosts table");
-                return Ok(host_addresses
-                    .into_iter()
-                    .map(|address| {
-                        let data = match address {
-                            IpAddr::V4(address) => RData::A(address),
-                            IpAddr::V6(address) => RData::Aaaa(address),
-                        };
-                        ResourceRecord::new(canonical.clone(), u32::MAX, data)
-                    })
-                    .collect());
-            }
+        if let Some(records) = self.hosts_records(&canonical, qtype) {
+            debug!(%canonical, %qtype, "answering address query from hosts table");
+            return Ok(records);
         }
 
         match self.cache.get_recursive(&canonical, qtype) {
@@ -196,6 +183,29 @@ impl SresResolver {
         .await
     }
 
+    fn hosts_records(&self, canonical: &str, qtype: RecordType) -> Option<Vec<ResourceRecord>> {
+        if !matches!(qtype, RecordType::A | RecordType::Aaaa) {
+            return None;
+        }
+        let ipv6 = qtype == RecordType::Aaaa;
+        let host_addresses = self.config.hosts.lookup_family(canonical, ipv6);
+        if host_addresses.is_empty() {
+            return None;
+        }
+        Some(
+            host_addresses
+                .into_iter()
+                .map(|address| {
+                    let data = match address {
+                        IpAddr::V4(address) => RData::A(address),
+                        IpAddr::V6(address) => RData::Aaaa(address),
+                    };
+                    ResourceRecord::new(canonical.to_owned(), u32::MAX, data)
+                })
+                .collect(),
+        )
+    }
+
     async fn resolve_uncached(
         &self,
         name: String,
@@ -226,6 +236,14 @@ impl SresResolver {
             });
         };
         let target = canonicalize_domain(&target)?;
+
+        // Hosts-file overrides apply not only to the originally queried
+        // owner but also to the canonical target selected by DNS.
+        if let Some(mut terminal) = self.hosts_records(&target, qtype) {
+            let mut combined = answers;
+            combined.append(&mut terminal);
+            return Ok(combined);
+        }
 
         // Some servers omit terminal address records even when they include
         // the CNAME. First consult the cache; then issue a follow-up query.

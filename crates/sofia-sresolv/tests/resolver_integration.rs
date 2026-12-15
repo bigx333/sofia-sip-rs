@@ -442,3 +442,32 @@ async fn nxdomain_after_cname_is_cached_at_missing_target_without_erasing_alias(
     );
     assert_eq!(server.query_count(), 1);
 }
+
+#[tokio::test]
+async fn cname_targets_are_answered_from_hosts_file() {
+    let zone = DnsZone::new().without_cname_chaining();
+    let mut zone = zone;
+    zone.insert(cname("alias.example.com", "local-target.example.com"));
+    let server = MockDnsServer::start(zone).await;
+    let config = SresConfig::builder()
+        .nameserver(server.addr())
+        .timeout(Duration::from_millis(40))
+        .attempts(2)
+        .hosts_entry(
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 130)),
+            "local-target.example.com",
+        )
+        .build();
+    let resolver = SresResolver::new(config).unwrap();
+
+    let records = resolver
+        .resolve("alias.example.com", RecordType::A)
+        .await
+        .unwrap();
+    assert!(matches!(records[0].data, RData::Cname(_)));
+    assert!(matches!(
+        records[1].data,
+        RData::A(address) if address == Ipv4Addr::new(192, 0, 2, 130)
+    ));
+    assert_eq!(server.query_count(), 1);
+}

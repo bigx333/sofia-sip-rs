@@ -200,7 +200,10 @@ impl DnsZone {
             if !self.known_names.contains(&owner) {
                 response.header.response_code = ResponseCode::NameError;
             }
-        } else if question.qtype != RecordType::Cname && question.qtype != RecordType::Any {
+        } else if self.chain_cname_answers
+            && question.qtype != RecordType::Cname
+            && question.qtype != RecordType::Any
+        {
             // A recursive answer can end in a CNAME whose terminal owner does
             // not exist. In that case the response carries the alias chain but
             // the RCODE describes the missing terminal name.
