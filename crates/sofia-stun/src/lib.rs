@@ -16,6 +16,8 @@ pub mod integrity;
 pub mod message;
 pub mod mini_server;
 
+mod net;
+
 pub use client::{
     BindingRequestOptions, LifetimeOptions, NatType, RetransmissionConfig, StunClient,
     StunClientConfig, StunCredentials, StunDiscovery, StunKeepalive, StunWireFormat,

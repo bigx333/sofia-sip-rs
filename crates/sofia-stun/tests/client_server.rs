@@ -8,6 +8,7 @@ use sofia_stun::{
     StunClientConfig, StunCredentials, StunError, StunMessage, StunMessageType, StunMiniServer,
     StunMiniServerConfig, StunWireFormat,
 };
+use sofia_su::net::canonicalize_sockaddr;
 use tokio::net::UdpSocket;
 use tokio::time;
 
@@ -95,6 +96,38 @@ async fn legacy_rfc3489_binding_request_round_trips_over_loopback() {
 
     assert_eq!(discovery.mapped_address, Some(client_address));
     assert_eq!(discovery.source_address, Some(server_address));
+}
+
+#[tokio::test]
+async fn dual_stack_client_reaches_a_native_ipv4_server() {
+    let server = StunMiniServer::bind(loopback(0)).await.unwrap();
+    let server_address = server.local_addr().unwrap();
+    let client = StunClient::bind_with_config(any6(0), fast_config())
+        .await
+        .unwrap();
+
+    let discovery = client.binding_request(server_address).await.unwrap();
+    let mapped_address = discovery.mapped_address.unwrap();
+
+    assert_eq!(mapped_address.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert_eq!(mapped_address.port(), client.local_addr().unwrap().port());
+}
+
+#[tokio::test]
+async fn ipv4_client_reaches_an_ipv4_mapped_server_address() {
+    let server = StunMiniServer::bind(loopback4_mapped6(0)).await.unwrap();
+    let server_address = server.local_addr().unwrap();
+    let client = StunClient::bind_with_config(loopback(0), fast_config())
+        .await
+        .unwrap();
+    let client_address = client.local_addr().unwrap();
+
+    let discovery = client.binding_request(server_address).await.unwrap();
+
+    assert_eq!(
+        discovery.mapped_address.map(canonicalize_sockaddr),
+        Some(canonicalize_sockaddr(client_address))
+    );
 }
 
 #[tokio::test]

@@ -24,6 +24,7 @@ use crate::message::{
     ATTR_REALM, ATTR_REFLECTED_FROM, ATTR_RESPONSE_ADDRESS, ATTR_SOFTWARE, ATTR_SOURCE_ADDRESS,
     ATTR_UNKNOWN_ATTRIBUTES, ATTR_USERNAME, ATTR_XOR_MAPPED_ADDRESS,
 };
+use crate::net::destination_for_socket;
 
 /// Configuration for [`StunMiniServer`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,17 +331,6 @@ async fn handle_datagram(
     .await
 }
 
-fn destination_for_socket(socket: &MiniSocket, destination: SocketAddr) -> SocketAddr {
-    match (socket.local_addr, destination) {
-        (SocketAddr::V4(_), _) => canonicalize_sockaddr(destination),
-        (SocketAddr::V6(_), SocketAddr::V4(destination)) => SocketAddr::new(
-            IpAddr::V6(destination.ip().to_ipv6_mapped()),
-            destination.port(),
-        ),
-        (SocketAddr::V6(_), SocketAddr::V6(_)) => destination,
-    }
-}
-
 fn sockets(inner: &MiniServerInner) -> Vec<Arc<MiniSocket>> {
     inner
         .sockets
@@ -530,7 +520,7 @@ async fn send_response(
     } else {
         response.encode()?
     };
-    let destination = destination_for_socket(socket, destination);
+    let destination = destination_for_socket(socket.local_addr, destination);
     socket
         .socket
         .send_to(&encoded, destination)

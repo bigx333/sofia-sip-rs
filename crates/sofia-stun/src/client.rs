@@ -23,6 +23,7 @@ use crate::message::{
     is_stun_message, ChangeRequest, StunAttribute, StunErrorCode, StunMessage, StunMessageType,
     StunTransactionId,
 };
+use crate::net::destination_for_socket;
 
 /// Retransmission behavior for UDP STUN transactions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -539,6 +540,7 @@ impl StunClient {
         retransmission: RetransmissionConfig,
     ) -> Result<(StunMessage, SocketAddr)> {
         let encoded = self.encode_outgoing(request)?;
+        let destination = destination_for_socket(self.local_addr()?, server);
         let attempts = retransmission.max_retries + 1;
         let mut timeout = retransmission.initial_timeout;
 
@@ -546,7 +548,7 @@ impl StunClient {
             trace!(%server, attempt, "sending STUN request");
             self.inner
                 .socket
-                .send_to(&encoded, server)
+                .send_to(&encoded, destination)
                 .await
                 .map_err(|error| StunError::network("sending STUN request", error))?;
 
@@ -719,9 +721,10 @@ impl StunClient {
             }
         }
         let encoded = self.encode_outgoing(&indication)?;
+        let destination = destination_for_socket(self.local_addr()?, server);
         self.inner
             .socket
-            .send_to(&encoded, server)
+            .send_to(&encoded, destination)
             .await
             .map_err(|error| StunError::network("sending STUN binding indication", error))?;
         Ok(())
@@ -897,6 +900,10 @@ impl StunClient {
         let second_socket = UdpSocket::bind(SocketAddr::new(bind_ip, 0))
             .await
             .map_err(|error| StunError::network("binding lifetime probe socket", error))?;
+        let second_socket_addr = second_socket
+            .local_addr()
+            .map_err(|error| StunError::network("reading lifetime probe socket address", error))?;
+        let probe_server = destination_for_socket(second_socket_addr, server);
 
         let mut lower = Duration::ZERO;
         let mut upper = options.maximum;
@@ -930,7 +937,7 @@ impl StunClient {
             );
             let encoded = self.encode_outgoing(&probe_request)?;
             second_socket
-                .send_to(&encoded, server)
+                .send_to(&encoded, probe_server)
                 .await
                 .map_err(|error| StunError::network("sending lifetime probe", error))?;
 
