@@ -56,7 +56,8 @@ async fn modern_binding_request_round_trips_over_loopback() {
     let discovery = client.binding_request(server_address).await.unwrap();
 
     assert_eq!(discovery.mapped_address, Some(client_address));
-    assert_eq!(discovery.source_address, Some(server_address));
+    assert_eq!(discovery.source_address, None);
+    assert_eq!(discovery.changed_address, None);
     assert_eq!(server.requests_received(), 1);
     assert_eq!(server.responses_sent(), 1);
 }

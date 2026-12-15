@@ -306,9 +306,11 @@ async fn handle_datagram(
     if request.is_rfc5389() {
         response.push_attribute(StunAttribute::XorMappedAddress(peer));
     }
-    response.push_attribute(StunAttribute::SourceAddress(mini_socket.local_addr));
-    if let Some(changed_socket) = first_alternate_socket(inner, mini_socket) {
-        response.push_attribute(StunAttribute::ChangedAddress(changed_socket.local_addr));
+    if !request.is_rfc5389() {
+        response.push_attribute(StunAttribute::SourceAddress(mini_socket.local_addr));
+        if let Some(changed_socket) = first_alternate_socket(inner, mini_socket) {
+            response.push_attribute(StunAttribute::ChangedAddress(changed_socket.local_addr));
+        }
     }
     if response_address.is_some() {
         response.push_attribute(StunAttribute::ReflectedFrom(peer));
