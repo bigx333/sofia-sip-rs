@@ -777,6 +777,36 @@ fn removed_media_slots_are_rejected_in_both_directions() {
 }
 
 #[test]
+fn ordered_slots_are_revalidated_against_remote_transport() {
+    let mut a = endpoint("127.0.0.2", "m=audio 5008 RTP/AVP 0\r\n");
+    a.update_config(|config| config.ordered_user = true);
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0\r\n");
+    b.update_config(|config| config.ordered_user = true);
+    complete_roundtrip(&mut a, &mut b);
+
+    a.set_user_sdp("m=audio 5008 UDP/TLS/RTP/SAVP 0\r\n")
+        .unwrap();
+    complete_roundtrip(&mut a, &mut b);
+    assert!(b.local_sdp().unwrap().media[0].rejected);
+    assert!(a.local_sdp().unwrap().media[0].rejected);
+}
+
+#[test]
+fn ordered_slots_are_revalidated_against_remote_codecs() {
+    let mut a = endpoint("127.0.0.2", "m=audio 5008 RTP/AVP 0\r\n");
+    a.update_config(|config| config.ordered_user = true);
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0\r\n");
+    b.update_config(|config| config.ordered_user = true);
+    complete_roundtrip(&mut a, &mut b);
+
+    a.set_user_sdp("m=audio 5008 RTP/AVP 96\r\na=rtpmap:96 G729/8000\r\n")
+        .unwrap();
+    complete_roundtrip(&mut a, &mut b);
+    assert!(b.local_sdp().unwrap().media[0].rejected);
+    assert!(a.local_sdp().unwrap().media[0].rejected);
+}
+
+#[test]
 fn reuse_rejected_preserves_ordered_media_slot_assignment() {
     let a_caps = "m=image 5556 UDPTL t38\r\n\
                   a=T38FaxVersion:0\r\n\

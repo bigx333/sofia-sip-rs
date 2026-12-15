@@ -1392,6 +1392,19 @@ fn media_has_matching_codec(config: &SoaConfig, query: &SdpMedia, candidate: &Sd
     })
 }
 
+fn media_is_compatible_with_remote(
+    config: &SoaConfig,
+    user_media: &SdpMedia,
+    remote_media: &SdpMedia,
+) -> bool {
+    if !soa_media_match_with(user_media, remote_media) {
+        return false;
+    }
+    !soa_media_uses_rtp(remote_media)
+        || config.rtp_mismatch
+        || media_has_matching_codec(config, remote_media, user_media)
+}
+
 fn matching_media_index(
     config: &SoaConfig,
     available: &[Option<SdpMedia>],
@@ -1628,6 +1641,24 @@ fn sdp_upgrade(
 
     if let Some(remote) = remote {
         for (index, remote_media) in remote.media.iter().enumerate() {
+            if session_slots[index].is_some() && !remote_media.rejected {
+                let preseeded_incompatible = {
+                    let media = session_slots[index].as_ref().expect("slot checked above");
+                    !media_is_compatible_with_remote(config, media, remote_media)
+                };
+                if preseeded_incompatible {
+                    let previous_user = session_to_user[index];
+                    let media = session_slots[index].take();
+                    session_to_user[index] = None;
+                    if let Some(user_index) = previous_user {
+                        user_to_session[user_index] = None;
+                        if user_slots[user_index].is_none() {
+                            user_slots[user_index] = media;
+                        }
+                    }
+                }
+            }
+
             if session_slots[index].is_none() {
                 let (matching_index, codec_mismatch) = if remote_media.rejected {
                     (None, false)
