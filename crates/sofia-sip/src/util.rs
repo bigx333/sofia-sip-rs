@@ -371,6 +371,12 @@ pub fn sip_contact_string_from_via(
     if host.is_empty() {
         return None;
     }
+    if host.contains(&b':') && host.first() != Some(&b'[') {
+        // `received` often stores the upstream wire form without brackets,
+        // while a SIP URI host requires IPv6 literals to be bracketed.
+        host.insert(0, b'[');
+        host.push(b']');
+    }
 
     let tls = sip_transport_has_tls(&via.protocol) || transport.is_some_and(sip_transport_has_tls);
     let scheme = if tls { "sips:" } else { "sip:" };

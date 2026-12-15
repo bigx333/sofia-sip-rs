@@ -321,6 +321,29 @@ fn via_contact_creation_and_security_compare() {
         "sips:domain.invalid;transport=tls-sctp"
     );
 
+    let ipv6 = Via::parse_list(b"SIP/2.0/UDP host;received=defa:daf::00:12")
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        sip_contact_string_from_via(&ipv6, None, None).unwrap(),
+        "<sip:[defa:daf::00:12]>"
+    );
+    assert_eq!(
+        sip_contact_create_from_via_with_transport(&ipv6, None, None)
+            .unwrap()
+            .url
+            .host
+            .as_deref(),
+        Some("[defa:daf::00:12]")
+    );
+    let bracketed = Via::parse_list(b"SIP/2.0/UDP host;received=[defa::00:12]")
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        sip_contact_string_from_via(&bracketed, None, None).unwrap(),
+        "<sip:[defa::00:12]>"
+    );
+
     let server = SecurityMechanism::parse_list(br#"digest;q=0.1;d-alg=MD5,tls;q=0.2"#).unwrap();
     let verify =
         SecurityMechanism::parse_list(br#"digest;q=0.1;d-ver="abc";d-alg=MD5,tls;q=0.2"#).unwrap();
