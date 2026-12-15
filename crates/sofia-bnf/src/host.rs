@@ -454,8 +454,18 @@ pub fn scan_ip6_address(input: &mut [u8]) -> Option<ScanOutcome> {
         return Some(ScanOutcome::new(consumed, consumed, false));
     }
 
+    // Upstream's compression-site choice can make the rewritten address one
+    // byte longer than the scanned token when the input already compressed an
+    // equivalent zero run elsewhere. C asserts or overwrites the remainder in
+    // that case; the safe port leaves the valid input representation unchanged.
+    let original = input[..consumed].to_vec();
     let canonical = canonize_ip6(input, hexparts);
     let internal_len = canonical.bytes.len();
+    if internal_len > consumed {
+        input[..consumed].copy_from_slice(&original);
+        return Some(ScanOutcome::new(consumed, consumed, false));
+    }
+
     input[..internal_len].copy_from_slice(&canonical.bytes);
     if internal_len < consumed {
         input[internal_len] = 0;
@@ -500,8 +510,16 @@ pub fn scan_ip6_reference(input: &mut [u8]) -> Option<ScanOutcome> {
         return Some(ScanOutcome::new(consumed, consumed, false));
     }
 
+    // See scan_ip6_address: never let an upstream canonization edge case
+    // overwrite bytes beyond the scanned reference.
+    let original_address = input[1..1 + address_len].to_vec();
     let canonical = canonize_ip6(&mut input[1..], hexparts);
     let internal_len = canonical.bytes.len();
+    if internal_len > address_len {
+        input[1..1 + address_len].copy_from_slice(&original_address);
+        return Some(ScanOutcome::new(consumed, consumed, false));
+    }
+
     input[1..1 + internal_len].copy_from_slice(&canonical.bytes);
     input[internal_len + 1] = b']';
     if internal_len + 2 < consumed {

@@ -195,6 +195,26 @@ fn torture_ip6_scanning_and_canonization() {
 }
 
 #[test]
+fn ipv6_canonization_never_overruns_scanned_prefix() {
+    // Upstream selects the first longest zero run without regard to the
+    // compression site used by the input. For this input that produces one
+    // more byte than was scanned; the Rust port must leave the already valid
+    // compressed token unchanged rather than panic or overwrite its remainder.
+    for input in ["0:1::2:3:4:5:6", "0:1::2:3:4:5:6,"] {
+        let mut buffer = input.as_bytes().to_vec();
+        let outcome = scan_ip6_address(&mut buffer).expect("valid IPv6 address");
+        assert_eq!(outcome.consumed, 14);
+        assert_eq!(&buffer, input.as_bytes());
+    }
+
+    let input = "[0:1::2:3:4:5:6],";
+    let mut buffer = input.as_bytes().to_vec();
+    let outcome = scan_ip6_reference(&mut buffer).expect("valid IPv6 reference");
+    assert_eq!(outcome.consumed, 16);
+    assert_eq!(&buffer, input.as_bytes());
+}
+
+#[test]
 fn torture_ip6_scanning_errors() {
     assert_scan_error(
         scan_ip6_address,
