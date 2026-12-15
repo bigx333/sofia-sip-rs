@@ -180,6 +180,31 @@ fn origin_version_uses_user_seed_and_only_bumps_for_changed_offers() {
 }
 
 #[test]
+fn changed_session_ice_credentials_are_inherited_by_next_offer() {
+    let mut a = endpoint(
+        "127.0.0.2",
+        "a=ice-ufrag:oldufrag\r\n\
+         a=ice-pwd:old-password\r\n\
+         m=audio 5008 RTP/AVP 0 8\r\n",
+    );
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0 8\r\n");
+    complete_roundtrip(&mut a, &mut b);
+    assert!(a.local_sdp_str().unwrap().contains("a=ice-ufrag:oldufrag"));
+
+    a.set_user_sdp(
+        "a=ice-ufrag:newufrag\r\n\
+         a=ice-pwd:new-password\r\n\
+         m=audio 5008 RTP/AVP 0 8\r\n",
+    )
+    .unwrap();
+    let (offer, _) = complete_roundtrip(&mut a, &mut b);
+    assert!(offer.contains("a=ice-ufrag:newufrag"));
+    assert!(offer.contains("a=ice-pwd:new-password"));
+    assert!(!offer.contains("oldufrag"));
+    assert!(!offer.contains("old-password"));
+}
+
+#[test]
 fn changed_user_connection_is_inherited_by_next_offer() {
     let mut a = endpoint("127.0.0.2", "m=audio 5008 RTP/AVP 0 8\r\n");
     let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0 8\r\n");

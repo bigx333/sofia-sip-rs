@@ -10,8 +10,8 @@ use sofia_bnf::{host_is_ip4_address, host_is_ip6_address, host_is_ip6_reference,
 use sofia_sdp::{
     parse_sdp, print_sdp, sdp_connection_cmp, sdp_media_connections, sdp_media_match_with,
     sdp_media_uses_rtp, sdp_rtpmap_find_matching, sdp_rtpmap_match, sdp_session_cmp, static_rtpmap,
-    SdpConnection, SdpMedia, SdpMediaType, SdpMode, SdpOrigin, SdpParseFlags, SdpPrintFlags,
-    SdpRtpmap, SdpSession,
+    SdpAttribute, SdpConnection, SdpMedia, SdpMediaType, SdpMode, SdpOrigin, SdpParseFlags,
+    SdpPrintFlags, SdpRtpmap, SdpSession,
 };
 use sofia_su::string::su_strcasestr;
 
@@ -1010,6 +1010,9 @@ impl SoaSession {
             action,
             OfferAnswerAction::GenerateOffer | OfferAnswerAction::GenerateAnswer
         ) {
+            if self.local_user_version != user_version {
+                synchronize_session_ice_credentials(&mut local, &user);
+            }
             update_connection_inheritance(
                 &mut local,
                 &user,
@@ -1211,6 +1214,23 @@ fn valid_connection(connection: &SdpConnection) -> bool {
         && !connection.address.is_empty()
         && connection.address != "0.0.0.0"
         && connection.address != "::"
+}
+
+fn synchronize_session_ice_credentials(local: &mut SdpSession, user: &SdpSession) {
+    let is_credential = |attribute: &SdpAttribute| {
+        attribute.name.eq_ignore_ascii_case("ice-ufrag")
+            || attribute.name.eq_ignore_ascii_case("ice-pwd")
+    };
+    let credentials: Vec<SdpAttribute> = user
+        .attributes
+        .iter()
+        .filter(|attribute| is_credential(attribute))
+        .cloned()
+        .collect();
+    local
+        .attributes
+        .retain(|attribute| !is_credential(attribute));
+    local.attributes.extend(credentials);
 }
 
 fn update_connection_inheritance(local: &mut SdpSession, user: &SdpSession, user_changed: bool) {
