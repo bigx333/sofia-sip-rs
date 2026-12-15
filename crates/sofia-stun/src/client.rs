@@ -73,6 +73,10 @@ pub struct StunCredentials {
     pub username: Bytes,
     /// HMAC-SHA1 key bytes.
     pub password: Bytes,
+    /// RFC 5389 long-term realm, when these are long-term credentials.
+    pub realm: Option<String>,
+    /// Server-issued RFC 5389 nonce used for long-term authentication.
+    pub nonce: Option<Bytes>,
 }
 
 impl StunCredentials {
@@ -81,6 +85,8 @@ impl StunCredentials {
         Self {
             username: username.into(),
             password: password.into(),
+            realm: None,
+            nonce: None,
         }
     }
 
@@ -88,12 +94,26 @@ impl StunCredentials {
     ///
     /// The inputs must already be SASLprep-processed where required. The
     /// stored HMAC key is `MD5(username ":" realm ":" password)` while the
-    /// original username is placed in outbound USERNAME attributes.
-    pub fn long_term(username: &[u8], realm: &[u8], password: &[u8]) -> Self {
+    /// original username is placed in outbound USERNAME attributes after a
+    /// 401/438 challenge supplies the server nonce. The challenge realm must
+    /// match this constructor's `realm`.
+    pub fn long_term(username: &[u8], realm: &str, password: &[u8]) -> Self {
         Self {
             username: Bytes::copy_from_slice(username),
-            password: Bytes::copy_from_slice(&long_term_key(username, realm, password)),
+            password: Bytes::copy_from_slice(&long_term_key(username, realm.as_bytes(), password)),
+            realm: Some(realm.to_owned()),
+            nonce: None,
         }
+    }
+
+    /// Supplies an already known server nonce for long-term authentication.
+    pub fn with_nonce(mut self, nonce: impl Into<Bytes>) -> Self {
+        self.nonce = Some(nonce.into());
+        self
+    }
+
+    fn ready_to_authenticate(&self) -> bool {
+        self.realm.is_none() || self.nonce.is_some()
     }
 }
 
@@ -354,8 +374,13 @@ impl StunClient {
         self.credentials_lock().clone()
     }
 
+    fn signing_credentials(&self) -> Option<StunCredentials> {
+        self.credentials()
+            .filter(StunCredentials::ready_to_authenticate)
+    }
+
     fn encode_outgoing(&self, message: &StunMessage) -> Result<Bytes> {
-        if let Some(credentials) = self.credentials() {
+        if let Some(credentials) = self.signing_credentials() {
             message.encode_authenticated(&credentials.password, self.inner.config.fingerprint)
         } else if self.inner.config.fingerprint {
             message.encode_with_fingerprint()
@@ -373,8 +398,14 @@ impl StunClient {
             StunWireFormat::Rfc5389 => StunMessage::new(StunMessageType::BindingRequest),
             StunWireFormat::Rfc3489 => StunMessage::new_legacy(StunMessageType::BindingRequest),
         };
-        if let Some(credentials) = self.credentials() {
+        if let Some(credentials) = self.signing_credentials() {
             request.push_attribute(StunAttribute::Username(credentials.username));
+            if let Some(realm) = credentials.realm {
+                request.push_attribute(StunAttribute::Realm(realm));
+            }
+            if let Some(nonce) = credentials.nonce {
+                request.push_attribute(StunAttribute::Nonce(nonce));
+            }
         }
         if let Some(change_request) = options.change_request {
             if !change_request.is_empty() {
@@ -478,7 +509,7 @@ impl StunClient {
             if let Some((response, packet, peer)) =
                 Self::receive_matching(&self.inner.socket, &request.transaction_id, timeout).await?
             {
-                let credentials = self.credentials();
+                let credentials = self.signing_credentials();
                 Self::validate_incoming(&packet, &response, credentials.as_ref())?;
                 debug!(%server, %peer, attempt, "received matching STUN response");
                 return Ok((Self::integrity_protected_response(&response), peer));
@@ -504,6 +535,51 @@ impl StunClient {
         })
     }
 
+    fn apply_authentication_challenge(&self, response: &StunMessage) -> Result<bool> {
+        if response.message_type != StunMessageType::BindingErrorResponse {
+            return Ok(false);
+        }
+        let Some(error) = response.error_code() else {
+            return Ok(false);
+        };
+        if error.code != 401 && error.code != 438 {
+            return Ok(false);
+        }
+        let Some(mut credentials) = self.credentials() else {
+            return Ok(false);
+        };
+        let Some(expected_realm) = credentials.realm.clone() else {
+            return Ok(false);
+        };
+
+        let mut realm = None;
+        let mut nonce = None;
+        for attribute in &response.attributes {
+            match attribute {
+                StunAttribute::Realm(value) => realm = Some(value.as_str()),
+                StunAttribute::Nonce(value) => nonce = Some(value.clone()),
+                _ => {}
+            }
+        }
+        let (Some(realm), Some(nonce)) = (realm, nonce) else {
+            return Err(StunError::InvalidOperation(
+                "STUN authentication challenge is missing REALM or NONCE".to_owned(),
+            ));
+        };
+        if realm != expected_realm {
+            return Err(StunError::InvalidOperation(
+                "STUN authentication challenge used an unexpected realm".to_owned(),
+            ));
+        }
+        if credentials.nonce.as_ref() == Some(&nonce) {
+            return Ok(false);
+        }
+
+        credentials.nonce = Some(nonce);
+        self.set_credentials(credentials);
+        Ok(true)
+    }
+
     async fn binding_unlocked_with_format_and_retransmission(
         &self,
         server: SocketAddr,
@@ -511,26 +587,36 @@ impl StunClient {
         wire_format: StunWireFormat,
         retransmission: RetransmissionConfig,
     ) -> Result<(StunDiscovery, SocketAddr)> {
-        let request = self.make_binding_request_with_format(options, wire_format);
-        let (response, peer) = self
-            .exchange_unlocked(server, &request, retransmission)
-            .await?;
-        if let Some(error) = Self::error_response_error(&response) {
-            return Err(error);
+        let mut challenge_retries = 0;
+        loop {
+            let request = self.make_binding_request_with_format(options, wire_format);
+            let (response, peer) = self
+                .exchange_unlocked(server, &request, retransmission)
+                .await?;
+            if wire_format == StunWireFormat::Rfc5389
+                && challenge_retries < 2
+                && self.apply_authentication_challenge(&response)?
+            {
+                challenge_retries += 1;
+                continue;
+            }
+            if let Some(error) = Self::error_response_error(&response) {
+                return Err(error);
+            }
+            if response.message_type != StunMessageType::BindingResponse {
+                return Err(StunError::InvalidOperation(format!(
+                    "unexpected response type to Binding Request: {}",
+                    response.message_type
+                )));
+            }
+            let discovery = StunDiscovery::from_response(&response);
+            if discovery.mapped_address.is_none() {
+                return Err(StunError::InvalidOperation(
+                    "binding response did not contain a mapped address".to_owned(),
+                ));
+            }
+            return Ok((discovery, peer));
         }
-        if response.message_type != StunMessageType::BindingResponse {
-            return Err(StunError::InvalidOperation(format!(
-                "unexpected response type to Binding Request: {}",
-                response.message_type
-            )));
-        }
-        let discovery = StunDiscovery::from_response(&response);
-        if discovery.mapped_address.is_none() {
-            return Err(StunError::InvalidOperation(
-                "binding response did not contain a mapped address".to_owned(),
-            ));
-        }
-        Ok((discovery, peer))
     }
 
     async fn binding_unlocked_with_format(
@@ -579,8 +665,14 @@ impl StunClient {
     /// Sends an RFC 5389 Binding Indication. No response is expected.
     pub async fn send_binding_indication(&self, server: SocketAddr) -> Result<()> {
         let mut indication = StunMessage::new(StunMessageType::BindingIndication);
-        if let Some(credentials) = self.credentials() {
+        if let Some(credentials) = self.signing_credentials() {
             indication.push_attribute(StunAttribute::Username(credentials.username));
+            if let Some(realm) = credentials.realm {
+                indication.push_attribute(StunAttribute::Realm(realm));
+            }
+            if let Some(nonce) = credentials.nonce {
+                indication.push_attribute(StunAttribute::Nonce(nonce));
+            }
         }
         let encoded = self.encode_outgoing(&indication)?;
         self.inner
@@ -806,7 +898,7 @@ impl StunClient {
 
             let mut probe_succeeded = false;
             if let Some((response, packet, _peer)) = received {
-                let credentials = self.credentials();
+                let credentials = self.signing_credentials();
                 Self::validate_incoming(&packet, &response, credentials.as_ref())?;
                 let response = Self::integrity_protected_response(&response);
                 if let Some(error) = Self::error_response_error(&response) {
