@@ -159,6 +159,8 @@ fn origin_version_uses_user_seed_and_only_bumps_for_changed_offers() {
         "o=alice 1234 42 IN IP4 127.0.0.2\r\nm=audio 5008 RTP/AVP 0 8\r\n",
     );
     let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0 8\r\n");
+    a.update_config(|config| config.rtp_select = SoaRtpSelect::All);
+    b.update_config(|config| config.rtp_select = SoaRtpSelect::All);
     complete_roundtrip(&mut a, &mut b);
     let negotiated_sdp = a.local_sdp_str().unwrap().to_owned();
     let first = a.session_version().unwrap();
@@ -177,6 +179,38 @@ fn origin_version_uses_user_seed_and_only_bumps_for_changed_offers() {
     .unwrap();
     a.generate_offer().unwrap();
     assert_eq!(a.session_version().unwrap(), first + 1);
+}
+
+#[test]
+fn codec_narrowing_makes_the_next_offer_a_new_version() {
+    let mut a = endpoint("127.0.0.2", "m=audio 5008 RTP/AVP 0 8\r\n");
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0\r\n");
+    complete_roundtrip(&mut a, &mut b);
+    let first_version = a.session_version().unwrap();
+    assert_eq!(rtp_encodings(a.local_sdp().unwrap(), 0), ["PCMU"]);
+
+    a.generate_offer().unwrap();
+    assert_eq!(a.session_version().unwrap(), first_version + 1);
+    assert_eq!(rtp_encodings(a.local_sdp().unwrap(), 0), ["PCMU"]);
+}
+
+#[test]
+fn rejected_offer_versions_are_not_reused() {
+    let mut a = endpoint("127.0.0.2", "m=audio 5008 RTP/AVP 0 8\r\n");
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0 8\r\n");
+    complete_roundtrip(&mut a, &mut b);
+    let established_version = a.session_version().unwrap();
+
+    a.set_user_sdp("m=audio 5008 RTP/AVP 0 8\r\nm=video 5010 RTP/AVP 34\r\n")
+        .unwrap();
+    a.generate_offer().unwrap();
+    let rejected_version = a.session_version().unwrap();
+    assert!(rejected_version > established_version);
+    a.process_reject().unwrap();
+
+    a.set_user_sdp("m=audio 5008 RTP/AVP 0 8\r\n").unwrap();
+    a.generate_offer().unwrap();
+    assert_eq!(a.session_version().unwrap(), rejected_version + 1);
 }
 
 #[test]

@@ -248,7 +248,8 @@ pub struct SoaSession {
     session_to_user: Vec<Option<usize>>,
     previous_user_to_session: Vec<Option<usize>>,
     previous_session_to_user: Vec<Option<usize>>,
-    latest_offer: Option<SdpSession>,
+    latest_generated: Option<SdpSession>,
+    highest_origin_version: Option<u64>,
 
     active: bool,
     complete: bool,
@@ -306,7 +307,8 @@ impl SoaSession {
             session_to_user: Vec::new(),
             previous_user_to_session: Vec::new(),
             previous_session_to_user: Vec::new(),
-            latest_offer: None,
+            latest_generated: None,
+            highest_origin_version: None,
             active: false,
             complete: false,
             unprocessed_remote: false,
@@ -672,7 +674,6 @@ impl SoaSession {
         self.previous_remote_version = 0;
         self.previous_user_to_session.clear();
         self.previous_session_to_user.clear();
-        self.latest_offer = None;
 
         if let Some(local) = self
             .local
@@ -717,7 +718,8 @@ impl SoaSession {
         self.session_to_user.clear();
         self.previous_user_to_session.clear();
         self.previous_session_to_user.clear();
-        self.latest_offer = None;
+        self.latest_generated = None;
+        self.highest_origin_version = None;
         self.local_user_version = 0;
         self.local_remote_version = 0;
         self.previous_user_version = 0;
@@ -1024,23 +1026,19 @@ impl SoaSession {
         let changed = self.local.as_ref().map_or(true, |description| {
             sdp_session_cmp(&description.sdp, &local) != 0
         });
-
-        let bump = if changed {
-            match action {
-                OfferAnswerAction::GenerateOffer => self
-                    .latest_offer
-                    .as_ref()
-                    .map_or(true, |latest| sdp_session_cmp(&local, latest) != 0),
-                OfferAnswerAction::GenerateAnswer => true,
-                OfferAnswerAction::ProcessAnswer => false,
-            }
-        } else {
-            false
-        };
+        let generates_description = matches!(
+            action,
+            OfferAnswerAction::GenerateOffer | OfferAnswerAction::GenerateAnswer
+        );
+        let bump = generates_description
+            && self
+                .latest_generated
+                .as_ref()
+                .map_or(true, |latest| sdp_session_cmp(&local, latest) != 0);
 
         let mut stored_local = local;
         let mut stored_description = None;
-        if changed {
+        if changed || bump {
             if bump {
                 if stored_local.origin.is_none() {
                     let mut origin = empty_origin();
@@ -1051,7 +1049,21 @@ impl SoaSession {
                     .origin
                     .as_mut()
                     .expect("origin initialized immediately above");
-                origin.version = origin.version.wrapping_add(1) & ((1_u64 << 63) - 1);
+                const ORIGIN_VERSION_MASK: u64 = (1_u64 << 63) - 1;
+                let mut version = origin.version.wrapping_add(1) & ORIGIN_VERSION_MASK;
+                if let Some(highest) = self.highest_origin_version {
+                    if version <= highest {
+                        if highest == ORIGIN_VERSION_MASK {
+                            return Err(self.internal_error("origin version space exhausted"));
+                        }
+                        version = highest + 1;
+                    }
+                }
+                origin.version = version;
+                self.highest_origin_version = Some(
+                    self.highest_origin_version
+                        .map_or(version, |highest| highest.max(version)),
+                );
             }
             if stored_local.subject.is_none() {
                 stored_local.subject = Some("-".to_owned());
@@ -1072,15 +1084,17 @@ impl SoaSession {
 
         match action {
             OfferAnswerAction::GenerateOffer => {
-                self.previous = if changed { self.local.clone() } else { None };
+                self.previous = if changed || bump {
+                    self.local.clone()
+                } else {
+                    None
+                };
                 self.previous_user_version = self.local_user_version;
                 self.previous_remote_version = self.local_remote_version;
                 self.previous_user_to_session = prior_user_to_session;
                 self.previous_session_to_user = prior_session_to_user;
                 self.local_user_version = user_version;
-                if bump {
-                    self.latest_offer = Some(stored_local.clone());
-                }
+                self.latest_generated = Some(stored_local.clone());
             }
             OfferAnswerAction::GenerateAnswer => {
                 self.previous = None;
@@ -1088,9 +1102,7 @@ impl SoaSession {
                 self.previous_session_to_user.clear();
                 self.local_user_version = user_version;
                 self.local_remote_version = remote_version;
-                if bump {
-                    self.latest_offer = Some(stored_local.clone());
-                }
+                self.latest_generated = Some(stored_local.clone());
             }
             OfferAnswerAction::ProcessAnswer => {
                 self.previous = None;
