@@ -347,6 +347,28 @@ fn test_rtpmap() {
 }
 
 #[test]
+fn test_rtpmap_find_matching_fallback_order() {
+    let first = SdpRtpmap::new(10, "L16", 44100);
+    let second = SdpRtpmap::new(11, "L16", 44100);
+    let query = SdpRtpmap::new(97, "L16", 44100);
+    let matches = [first.clone(), second];
+    assert_eq!(
+        sdp_rtpmap_find_matching(&matches, &query).unwrap().pt,
+        11,
+        "upstream keeps the last parameterless fallback"
+    );
+
+    let mut explicit_mono = SdpRtpmap::new(96, "L16", 44100);
+    explicit_mono.params = Some("1".to_owned());
+    let matches = [first, explicit_mono];
+    assert_eq!(
+        sdp_rtpmap_find_matching(&matches, &query).unwrap().pt,
+        10,
+        "an explicit mono entry does not displace an existing fallback"
+    );
+}
+
+#[test]
 fn test_attribute() {
     let mut list = vec![
         SdpAttribute::valued("bar", "1"),

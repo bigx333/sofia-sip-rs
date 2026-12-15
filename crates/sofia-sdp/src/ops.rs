@@ -521,9 +521,10 @@ pub fn sdp_rtpmap_match(a: &SdpRtpmap, b: &SdpRtpmap) -> bool {
         && rtpmap_params_match(a.params.as_deref(), b.params.as_deref())
 }
 
-/// Search a list for the best matching RTP map. A parameterless candidate is
-/// retained as a fallback while the search continues for an entry with the
-/// same payload type, reproducing upstream `sdp_rtpmap_find_matching()`.
+/// Search a list for the best matching RTP map, reproducing upstream
+/// `sdp_rtpmap_find_matching()`. Parameterless candidates are retained as a
+/// fallback while the search continues for the same payload type; the last
+/// such fallback wins if no exact or more specific match ends the search.
 pub fn sdp_rtpmap_find_matching<'a>(
     list: &'a [SdpRtpmap],
     rtpmap: &SdpRtpmap,
@@ -538,9 +539,7 @@ pub fn sdp_rtpmap_find_matching<'a>(
         }
 
         if candidate.params.is_none() && rtpmap.params.is_none() {
-            if fallback.is_none() {
-                fallback = Some(candidate);
-            }
+            fallback = Some(candidate);
             if candidate.pt != rtpmap.pt {
                 continue;
             }
@@ -548,7 +547,7 @@ pub fn sdp_rtpmap_find_matching<'a>(
         }
 
         if rtpmap_params_match(candidate.params.as_deref(), rtpmap.params.as_deref()) {
-            return Some(candidate);
+            return fallback.or(Some(candidate));
         }
     }
 
