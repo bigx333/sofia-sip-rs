@@ -296,13 +296,65 @@ fn merge_repeated_transfer_encoding(input: &[u8]) -> Option<Vec<u8>> {
     Some(output)
 }
 
+/// Parses the HTTP/0.9 simple-request form, which ends after the request
+/// line and has no header separator.
+///
+/// The generic message parser requires a blank line for HTTP/1.x header
+/// blocks. Upstream's EOF completion path accepts this one-line form, so the
+/// HTTP layer recognizes it locally rather than weakening `sofia-msg`'s
+/// general framing rules.
+fn parse_http09_simple_request(input: &[u8]) -> Option<RawMessage> {
+    let mut start = 0usize;
+    while start < input.len() && is_lws(input[start]) {
+        start += 1;
+    }
+    let (first_end, first_ending) = line_end(input, start)?;
+    if first_end == start {
+        return None;
+    }
+
+    // extract_first() consumes horizontal whitespace after the first line as
+    // lookahead. Anything else belongs to a header block or body and is not a
+    // simple request.
+    if !input[first_end + first_ending..]
+        .iter()
+        .all(|byte| matches!(byte, b' ' | b'\t'))
+    {
+        return None;
+    }
+
+    let line = &input[start..first_end];
+    let parsed = HttpRequestLine::parse(line).ok()?;
+    if parsed.version != HttpVersion::Http09 {
+        return None;
+    }
+    let (method, target, version) = sofia_msg::msg_firstline_d(line).ok()?;
+
+    Some(RawMessage {
+        start_line: StartLine::Request {
+            method: method.to_vec(),
+            target: target.to_vec(),
+            version: version.to_vec(),
+        },
+        headers: Vec::new(),
+        body: Bytes::new(),
+        trailers: Vec::new(),
+        framing: BodyFraming::None,
+    })
+}
+
 fn parse_raw_http(input: &[u8]) -> std::result::Result<RawMessage, sofia_msg::MsgError> {
     match RawMessage::parse_http(input) {
         Ok(raw) => Ok(raw),
-        Err(error) => match merge_repeated_transfer_encoding(input) {
-            Some(normalized) => RawMessage::parse_http(&normalized),
-            None => Err(error),
-        },
+        Err(error) => {
+            if let Some(raw) = parse_http09_simple_request(input) {
+                return Ok(raw);
+            }
+            match merge_repeated_transfer_encoding(input) {
+                Some(normalized) => RawMessage::parse_http(&normalized),
+                None => Err(error),
+            }
+        }
     }
 }
 

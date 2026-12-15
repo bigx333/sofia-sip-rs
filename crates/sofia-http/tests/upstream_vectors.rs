@@ -490,6 +490,18 @@ fn http09_empty_version_request_round_trip() {
         HttpVersion::Http09
     );
     assert_eq!(message.encode().as_ref(), wire);
+
+    for wire in [b"GET /foo\r\n".as_slice(), b"GET /foo\n\t ".as_slice()] {
+        let simple = HttpMessage::parse(wire).unwrap();
+        let request = simple.start_line.request().unwrap();
+        assert_eq!(request.version, HttpVersion::Http09);
+        assert_eq!(request.url.to_string(), "/foo");
+        assert_eq!(simple.framing, BodyFraming::None);
+        assert!(simple.headers.is_empty());
+        assert!(simple.body.is_empty());
+    }
+
+    assert!(HttpMessage::parse(b"GET /foo HTTP/1.0\r\n").is_err());
 }
 
 #[test]
