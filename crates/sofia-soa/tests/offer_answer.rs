@@ -614,6 +614,29 @@ fn rtp_mismatch_policy_can_accept_media_without_common_codecs() {
 }
 
 #[test]
+fn avpf_media_without_common_codecs_is_rejected() {
+    let mut a = endpoint("127.0.0.2", "m=audio 5008 RTP/AVPF 0\r\n");
+    let mut b = endpoint(
+        "127.0.0.3",
+        "m=audio 5004 RTP/AVPF 97\r\na=rtpmap:97 G729/8000\r\n",
+    );
+
+    complete_roundtrip(&mut a, &mut b);
+    assert!(b.local_sdp().unwrap().media[0].rejected);
+    assert_eq!(b.local_sdp().unwrap().media[0].port, 0);
+}
+
+#[test]
+fn dtls_srtp_does_not_match_plain_srtp_transport() {
+    let mut a = endpoint("127.0.0.2", "m=audio 5008 UDP/TLS/RTP/SAVP 0\r\n");
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/SAVP 0\r\n");
+
+    complete_roundtrip(&mut a, &mut b);
+    assert!(b.local_sdp().unwrap().media[0].rejected);
+    assert_eq!(b.local_sdp().unwrap().media[0].port, 0);
+}
+
+#[test]
 fn media_transport_mismatch_is_rejected_without_disturbing_matching_slots() {
     let mut a = endpoint(
         "127.0.0.2",

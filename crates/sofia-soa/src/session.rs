@@ -1363,6 +1363,20 @@ fn is_auxiliary_codec(rtpmap: &SdpRtpmap, auxiliary: Option<&str>) -> bool {
     false
 }
 
+fn soa_media_uses_rtp(media: &SdpMedia) -> bool {
+    sdp_media_uses_rtp(media) || media.proto == sofia_sdp::SdpProto::ExtendedRtp
+}
+
+fn soa_media_match_with(a: &SdpMedia, b: &SdpMedia) -> bool {
+    if !sdp_media_match_with(a, b) {
+        return false;
+    }
+    if a.proto == sofia_sdp::SdpProto::Any || b.proto == sofia_sdp::SdpProto::Any {
+        return true;
+    }
+    a.proto_name.eq_ignore_ascii_case(&b.proto_name)
+}
+
 fn media_has_matching_codec(config: &SoaConfig, query: &SdpMedia, candidate: &SdpMedia) -> bool {
     let auxiliary = if query.media_type == SdpMediaType::Audio && query.rtpmaps.len() > 1 {
         config.tag_audio_aux.as_deref()
@@ -1383,14 +1397,14 @@ fn matching_media_index(
     available: &[Option<SdpMedia>],
     query: &SdpMedia,
 ) -> (Option<usize>, bool) {
-    let uses_rtp = sdp_media_uses_rtp(query);
+    let uses_rtp = soa_media_uses_rtp(query);
     let mut mismatch_fallback = None;
 
     for (index, candidate) in available.iter().enumerate() {
         let Some(candidate) = candidate else {
             continue;
         };
-        if !sdp_media_match_with(candidate, query) {
+        if !soa_media_match_with(candidate, query) {
             continue;
         }
         if !uses_rtp || media_has_matching_codec(config, query, candidate) {
@@ -1566,7 +1580,7 @@ fn session_upgrade_rtpmaps(config: &SoaConfig, session: &mut SdpSession, remote:
         let Some(remote_media) = remote.media.get(index) else {
             break;
         };
-        if !media.rejected && sdp_media_uses_rtp(media) {
+        if !media.rejected && soa_media_uses_rtp(media) {
             media_upgrade_rtpmaps(config, media, remote_media);
         }
     }
@@ -1641,7 +1655,7 @@ fn sdp_upgrade(
                 session_to_user[index] = Some(user_index);
             }
 
-            if sdp_media_uses_rtp(remote_media) {
+            if soa_media_uses_rtp(remote_media) {
                 if let Some(media) = session_slots[index].as_mut() {
                     media_upgrade_rtpmaps(config, media, remote_media);
                 }
