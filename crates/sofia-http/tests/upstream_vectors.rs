@@ -8,7 +8,7 @@ use sofia_http::{
     ProxyAuthorization, RangeSpec, RetryAfter, SecWebSocketAccept, SecWebSocketKey,
     SecWebSocketProtocol, SecWebSocketVersion, SetCookie, TransferEncoding, Upgrade,
 };
-use sofia_msg::{BodyFraming, RawMessage};
+use sofia_msg::{BodyFraming, ContentLength, RawMessage};
 use sofia_url::UrlScheme;
 
 const UPSTREAM_PUT: &[u8] = b"PUT /Foo HTTP/1.1\r\n\
@@ -604,6 +604,26 @@ fn builder_transfer_encoding_updates_chunked_framing() {
     let reparsed = HttpMessage::parse(encoded).unwrap();
     assert_eq!(reparsed.framing, BodyFraming::Chunked);
     assert!(reparsed.body.is_empty());
+
+    let chunked = || HttpHeader::TransferEncoding(TransferEncoding::new(vec![b"chunked".to_vec()]));
+    let fixed_then_chunked = HttpMessage::response(200)
+        .unwrap()
+        .with_body(Bytes::from_static(b"hello"))
+        .unwrap()
+        .with_header(chunked());
+    assert_eq!(fixed_then_chunked.framing, BodyFraming::Chunked);
+    assert!(fixed_then_chunked.content_length().is_none());
+
+    let chunked_then_length = HttpMessage::response(200)
+        .unwrap()
+        .with_header(chunked())
+        .with_header(HttpHeader::ContentLength(ContentLength(0)));
+    assert_eq!(chunked_then_length.framing, BodyFraming::Chunked);
+    assert!(chunked_then_length.content_length().is_none());
+
+    let mut no_body = HttpMessage::response(204).unwrap().with_header(chunked());
+    no_body.complete().unwrap();
+    assert_eq!(no_body.framing, BodyFraming::None);
 }
 
 #[test]

@@ -596,21 +596,30 @@ impl HttpMessage {
     }
 
     /// Appends a header and returns the updated message for builder-style use.
-    /// Adding `Transfer-Encoding` re-infers framing so a chunked builder
-    /// receives the terminating chunk when encoded.
+    /// Adding `Transfer-Encoding` or `Content-Length` re-infers framing so a
+    /// chunked builder receives the terminating chunk when encoded.
     #[must_use]
     pub fn with_header(mut self, header: HttpHeader) -> Self {
         self.push_header(header);
         self
     }
 
-    /// Appends a header in wire order. Adding `Transfer-Encoding` re-infers
-    /// framing with the same first-transfer-coding rules as construction.
+    /// Appends a header in wire order. Adding `Transfer-Encoding` or
+    /// `Content-Length` re-infers framing with the same first-transfer-coding
+    /// rules as construction; when chunked framing wins, conflicting
+    /// `Content-Length` fields are removed.
     pub fn push_header(&mut self, header: HttpHeader) {
-        let transfer_encoding_added = matches!(header, HttpHeader::TransferEncoding(_));
+        let affects_framing = matches!(
+            header,
+            HttpHeader::TransferEncoding(_) | HttpHeader::ContentLength(_)
+        );
         self.headers.push(header);
-        if transfer_encoding_added {
+        if affects_framing {
             self.framing = infer_body_framing(&self.start_line, &self.headers);
+            if self.framing == BodyFraming::Chunked {
+                self.headers
+                    .retain(|header| !matches!(header, HttpHeader::ContentLength(_)));
+            }
         }
     }
 
@@ -657,7 +666,13 @@ impl HttpMessage {
 
         self.headers
             .retain(|header| !matches!(header, HttpHeader::ContentLength(_)));
-        self.framing = BodyFraming::Chunked;
+        self.framing = if self.start_line.status().is_some_and(|status| {
+            status.status < 200 || status.status == 204 || status.status == 304
+        }) {
+            BodyFraming::None
+        } else {
+            BodyFraming::Chunked
+        };
         true
     }
 
