@@ -938,21 +938,27 @@ fn parse_media_attr(text: &str, media: &mut SdpMedia, flags: SdpParseFlags) -> R
             return Ok(());
         }
         if name.eq_ignore_ascii_case("sendonly") {
-            if media.port != 0 {
-                media.mode = SdpMode::SENDONLY;
-            }
+            media.mode = if media.port == 0 {
+                SdpMode::INACTIVE
+            } else {
+                SdpMode::SENDONLY
+            };
             return Ok(());
         }
         if name.eq_ignore_ascii_case("recvonly") {
-            if media.port != 0 {
-                media.mode = SdpMode::RECVONLY;
-            }
+            media.mode = if media.port == 0 {
+                SdpMode::INACTIVE
+            } else {
+                SdpMode::RECVONLY
+            };
             return Ok(());
         }
         if name.eq_ignore_ascii_case("sendrecv") {
-            if media.port != 0 {
-                media.mode = SdpMode::SENDRECV;
-            }
+            media.mode = if media.port == 0 {
+                SdpMode::INACTIVE
+            } else {
+                SdpMode::SENDRECV
+            };
             return Ok(());
         }
         if media.port == 0 {

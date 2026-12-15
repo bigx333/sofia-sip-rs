@@ -557,6 +557,14 @@ fn zero_port_media_preserves_bundle_and_codec_attributes() {
 }
 
 #[test]
+fn zero_port_config_media_with_direction_attribute_is_inactive() {
+    let input = "m=audio 0 RTP/AVP 0\r\na=recvonly\r\n";
+    let session = parse_sdp(input, SdpParseFlags::CONFIG).unwrap();
+    assert!(!session.media[0].rejected);
+    assert_eq!(session.media[0].mode, SdpMode::INACTIVE);
+}
+
+#[test]
 fn non_rtp_formats_remain_formats() {
     let input = "v=0\r\no=user 1 2 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\nm=application 32416 udp wb\r\n";
     let session = parse_sdp(input, SdpParseFlags::empty()).unwrap();
