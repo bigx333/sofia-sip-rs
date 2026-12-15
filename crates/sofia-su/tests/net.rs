@@ -128,6 +128,20 @@ fn ipv4_mapped_and_compatible_ipv6_are_canonicalized() {
 }
 
 #[test]
+fn canonicalizing_native_ipv6_preserves_scope_and_flowinfo() {
+    let link_local = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
+    let mut original = SocketAddr::new(IpAddr::V6(link_local), 5060);
+    let SocketAddr::V6(mut original_v6) = original else {
+        unreachable!()
+    };
+    original_v6.set_scope_id(7);
+    original_v6.set_flowinfo(11);
+    original = SocketAddr::V6(original_v6);
+
+    assert_eq!(canonicalize_sockaddr(original), original);
+}
+
+#[test]
 fn address_formatting_uses_standard_bracketed_ipv6() {
     assert_eq!(format_addr_port(v4([127, 0, 0, 1], 5060)), "127.0.0.1:5060");
     assert_eq!(

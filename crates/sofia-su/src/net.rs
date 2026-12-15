@@ -64,9 +64,15 @@ pub fn canonicalize_ip(ip: IpAddr) -> IpAddr {
 }
 
 /// Canonically converts the address portion of a socket address while
-/// preserving its port.
+/// preserving its port.  Addresses left as IPv6 also preserve their flow
+/// information and interface scope identifier.
 pub fn canonicalize_sockaddr(addr: SocketAddr) -> SocketAddr {
-    SocketAddr::new(canonicalize_ip(addr.ip()), addr.port())
+    match addr {
+        SocketAddr::V4(_) => addr,
+        SocketAddr::V6(v6) => embedded_ipv4(*v6.ip()).map_or(SocketAddr::V6(v6), |v4| {
+            SocketAddr::new(IpAddr::V4(v4), v6.port())
+        }),
+    }
 }
 
 /// Upstream-named alias for [`canonicalize_sockaddr`].
