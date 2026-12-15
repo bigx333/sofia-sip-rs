@@ -797,7 +797,7 @@ impl StunClient {
             first.nat_type = NatType::Unknown;
             return Ok(first);
         };
-        if first.mapped_address == Some(local_source) {
+        if first.mapped_address.map(canonicalize_sockaddr) == Some(local_source) {
             first.nat_type = if second {
                 NatType::OpenInternet
             } else {
@@ -825,7 +825,10 @@ impl StunClient {
         let mapping_consistent = if let Some(consistency_server) = consistency_server {
             self.nat_probe(consistency_server, BindingRequestOptions::default())
                 .await?
-                .map(|(fourth, _peer)| fourth.mapped_address == first.mapped_address)
+                .map(|(fourth, _peer)| {
+                    fourth.mapped_address.map(canonicalize_sockaddr)
+                        == first.mapped_address.map(canonicalize_sockaddr)
+                })
         } else {
             None
         };
@@ -1026,6 +1029,8 @@ fn change_request_honored(
     primary_server: SocketAddr,
     peer: SocketAddr,
 ) -> bool {
+    let primary_server = canonicalize_sockaddr(primary_server);
+    let peer = canonicalize_sockaddr(peer);
     (peer.ip() != primary_server.ip()) == change_request.change_ip()
         && (peer.port() != primary_server.port()) == change_request.change_port()
 }

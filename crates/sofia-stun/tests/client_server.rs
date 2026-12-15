@@ -27,8 +27,12 @@ fn any6(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port)
 }
 
+fn ipv4_mapped6(ip: Ipv4Addr, port: u16) -> SocketAddr {
+    SocketAddr::new(IpAddr::V6(ip.to_ipv6_mapped()), port)
+}
+
 fn loopback4_mapped6(port: u16) -> SocketAddr {
-    SocketAddr::new(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()), port)
+    ipv4_mapped6(Ipv4Addr::LOCALHOST, port)
 }
 
 fn fast_config() -> StunClientConfig {
@@ -563,6 +567,26 @@ async fn nat_discovery_classifies_loopback_as_open_internet() {
 
     let discovery = client
         .discover_nat_type(server.local_addr().unwrap(), None)
+        .await
+        .unwrap();
+
+    assert_eq!(discovery.nat_type, NatType::OpenInternet);
+}
+
+#[tokio::test]
+async fn nat_discovery_canonicalizes_ipv4_mapped_loopback_endpoints() {
+    let server = StunMiniServer::bind(any6(0)).await.unwrap();
+    let server_address = loopback4_mapped6(server.local_addr().unwrap().port());
+    let alternate_socket = UdpSocket::bind(ipv4_mapped6(Ipv4Addr::new(127, 0, 0, 2), 0))
+        .await
+        .unwrap();
+    server.add_socket(alternate_socket).unwrap();
+    let client = StunClient::bind_with_config(any6(0), fast_config())
+        .await
+        .unwrap();
+
+    let discovery = client
+        .discover_nat_type(server_address, None)
         .await
         .unwrap();
 
