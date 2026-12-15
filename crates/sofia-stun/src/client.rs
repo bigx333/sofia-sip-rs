@@ -348,6 +348,25 @@ impl StunClient {
             .map_err(|error| StunError::network("reading local socket address", error))
     }
 
+    async fn source_addr_towards(&self, destination: SocketAddr) -> Result<SocketAddr> {
+        let local = self.local_addr()?;
+        if !local.ip().is_unspecified() {
+            return Ok(local);
+        }
+
+        let probe = UdpSocket::bind(SocketAddr::new(local.ip(), 0))
+            .await
+            .map_err(|error| StunError::network("binding source-address probe socket", error))?;
+        probe
+            .connect(destination)
+            .await
+            .map_err(|error| StunError::network("inferring UDP source address", error))?;
+        let inferred = probe
+            .local_addr()
+            .map_err(|error| StunError::network("reading inferred UDP source address", error))?;
+        Ok(SocketAddr::new(inferred.ip(), local.port()))
+    }
+
     /// Returns the immutable configuration.
     pub fn config(&self) -> &StunClientConfig {
         &self.inner.config
@@ -749,7 +768,8 @@ impl StunClient {
                 )
             });
 
-        if first.mapped_address == Some(self.local_addr()?) {
+        let local_source = self.source_addr_towards(primary_server).await?;
+        if first.mapped_address == Some(local_source) {
             first.nat_type = if second {
                 NatType::OpenInternet
             } else {

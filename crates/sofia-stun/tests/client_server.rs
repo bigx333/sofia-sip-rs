@@ -449,6 +449,24 @@ async fn nat_discovery_classifies_loopback_as_open_internet() {
 }
 
 #[tokio::test]
+async fn nat_discovery_treats_a_wildcard_loopback_source_as_open_internet() {
+    let server = StunMiniServer::bind(loopback(0)).await.unwrap();
+    let alternate_socket = UdpSocket::bind(loopback2(0)).await.unwrap();
+    server.add_socket(alternate_socket).unwrap();
+    let wildcard = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+    let client = StunClient::bind_with_config(wildcard, fast_config())
+        .await
+        .unwrap();
+
+    let discovery = client
+        .discover_nat_type(server.local_addr().unwrap(), None)
+        .await
+        .unwrap();
+
+    assert_eq!(discovery.nat_type, NatType::OpenInternet);
+}
+
+#[tokio::test]
 async fn nat_discovery_rejects_change_replies_from_an_unchanged_ip() {
     let server = StunMiniServer::bind(loopback(0)).await.unwrap();
     let alternate_socket = UdpSocket::bind(loopback(0)).await.unwrap();
