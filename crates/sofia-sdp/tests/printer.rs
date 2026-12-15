@@ -59,6 +59,7 @@ fn stateful_printer_tracks_message_size_and_errors() {
     assert!(printer.print(&malformed).is_err());
     assert!(printer.message().is_none());
     assert!(printer.printing_error().is_some());
+    assert_eq!(malformed.to_string(), "");
 }
 
 #[test]

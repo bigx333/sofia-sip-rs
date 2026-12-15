@@ -138,8 +138,12 @@ pub fn print_sdp(session: &SdpSession, flags: SdpPrintFlags) -> Result<String, S
 
 impl fmt::Display for SdpSession {
     /// Format the session using canonical CRLF-terminated SDP syntax.
+    ///
+    /// `Display` cannot report semantic validation errors separately from
+    /// formatter failures. Use [`print_sdp`] or [`SdpPrinter`] when handling
+    /// manually constructed sessions that may be malformed.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let output = render_sdp(self, SdpPrintFlags::CANONICAL).map_err(|_| fmt::Error)?;
+        let output = render_sdp(self, SdpPrintFlags::CANONICAL).unwrap_or_default();
         formatter.write_str(&output)
     }
 }
