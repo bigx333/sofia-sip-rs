@@ -969,57 +969,101 @@ pub struct Identity {
     pub params: Vec<MsgParam>,
 }
 
-fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+fn split_identity_segments(input: &[u8]) -> Vec<(usize, usize)> {
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    let mut in_angle = false;
+    let mut quoted = false;
+    let mut escaped = false;
+
+    for (index, byte) in input.iter().copied().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if quoted && byte == b'\\' {
+            escaped = true;
+            continue;
+        }
+        match byte {
+            b'"' if !in_angle => quoted = !quoted,
+            b'<' if !quoted => in_angle = true,
+            b'>' if !quoted && in_angle => in_angle = false,
+            b';' if !quoted && !in_angle => {
+                segments.push((start, index));
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    segments.push((start, input.len()));
+    segments
 }
 
-fn extract_until_semicolon(input: &[u8], start: usize) -> (Vec<u8>, usize) {
-    let end = input[start..]
+fn identity_param_parts(segment: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let segment = trim_lws(segment);
+    if let Some(equal) = segment.iter().position(|byte| *byte == b'=') {
+        (
+            trim_lws(&segment[..equal]),
+            Some(trim_lws(&segment[equal + 1..])),
+        )
+    } else {
+        (segment, None)
+    }
+}
+
+fn identity_angle_value(value: &[u8]) -> Option<Vec<u8>> {
+    let open = value.iter().position(|byte| *byte == b'<')?;
+    let close = value[open + 1..]
         .iter()
-        .position(|byte| *byte == b';')
-        .map_or(input.len(), |offset| start + offset);
-    (input[start..end].to_vec(), end)
+        .position(|byte| *byte == b'>')
+        .map(|offset| open + 1 + offset)?;
+    (open < close).then(|| value[open + 1..close].to_vec())
 }
 
 impl Identity {
     /// Parses an Identity field using Sofia-SIP's liberal field extraction.
     pub fn parse(input: &[u8]) -> Result<Self> {
         let input = trim_lws(input);
-        let first_semicolon = input.iter().position(|byte| *byte == b';');
-        let signed_identity_digest = first_semicolon.map(|end| input[..end].to_vec());
+        let segments = split_identity_segments(input);
+        let signed_identity_digest =
+            (segments.len() > 1).then(|| input[segments[0].0..segments[0].1].to_vec());
 
-        let info = find_subsequence(input, b"info=").and_then(|info_pos| {
-            let parameter_end = input[info_pos..]
-                .iter()
-                .position(|byte| *byte == b';')
-                .map_or(input.len(), |offset| info_pos + offset);
-            let open = input[info_pos..parameter_end]
-                .iter()
-                .position(|byte| *byte == b'<')
-                .map(|offset| info_pos + offset)?;
-            let close = input[open + 1..parameter_end]
-                .iter()
-                .position(|byte| *byte == b'>')
-                .map(|offset| open + 1 + offset)?;
-            (open < close).then(|| input[open + 1..close].to_vec())
-        });
+        let mut info = None;
+        let mut alg = None;
+        let mut ppt = None;
+        let mut ppt_segment = None;
 
-        let alg =
-            find_subsequence(input, b"alg=").map(|pos| extract_until_semicolon(input, pos + 4).0);
-        let ppt_span =
-            find_subsequence(input, b"ppt=").map(|pos| extract_until_semicolon(input, pos + 4));
-        let ppt = ppt_span.as_ref().map(|(value, _)| value.clone());
-        let params = if let Some((_, end)) = ppt_span {
-            if byte_at(input, end) == b';' {
-                parse_params(input, end)?.0
-            } else {
-                Vec::new()
+        for (index, &(start, end)) in segments.iter().enumerate().skip(1) {
+            let (name, value) = identity_param_parts(&input[start..end]);
+            let Some(value) = value else {
+                continue;
+            };
+            if info.is_none() && name.eq_ignore_ascii_case(b"info") {
+                info = identity_angle_value(value);
+            } else if alg.is_none() && name.eq_ignore_ascii_case(b"alg") {
+                alg = Some(value.to_vec());
+            } else if ppt.is_none() && name.eq_ignore_ascii_case(b"ppt") {
+                ppt = Some(value.to_vec());
+                ppt_segment = Some(index);
             }
-        } else {
-            Vec::new()
-        };
+        }
+
+        let mut params = Vec::new();
+        if let Some(ppt_segment) = ppt_segment {
+            let mut extensions = Vec::new();
+            for &(start, end) in &segments[ppt_segment + 1..] {
+                extensions.push(b';');
+                extensions.extend_from_slice(trim_lws(&input[start..end]));
+            }
+            if !extensions.is_empty() {
+                let (parsed, consumed) = parse_params(&extensions, 0)?;
+                if consumed != extensions.len() {
+                    return Err(SipError::TrailingInput);
+                }
+                params = parsed;
+            }
+        }
 
         Ok(Self {
             value: input.to_vec(),

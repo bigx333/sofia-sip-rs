@@ -375,6 +375,22 @@ fn identity_header_extracts_rfc8224_fields_and_encodes_canonically() {
         b"abc123+/=;info=<https://example.com/cert.pem>;alg=ES256;ppt=shaken;x=1"
     );
 
+    let mixed_case = Identity::parse(
+        b"abc;Info=<https://example.com/cert.pem?a=1;b=2>;ALG=ES256;PPT=shaken;x=1",
+    )
+    .unwrap();
+    assert_eq!(
+        mixed_case.info.as_deref(),
+        Some(b"https://example.com/cert.pem?a=1;b=2".as_slice())
+    );
+    assert_eq!(mixed_case.alg.as_deref(), Some(b"ES256".as_slice()));
+    assert_eq!(mixed_case.ppt.as_deref(), Some(b"shaken".as_slice()));
+    assert_eq!(mixed_case.params, vec![b"x=1".to_vec()]);
+    assert_eq!(
+        mixed_case.encode(),
+        b"abc;info=<https://example.com/cert.pem?a=1;b=2>;alg=ES256;ppt=shaken;x=1"
+    );
+
     let header = SipHeader::parse(
         b"Identity",
         b"abc123+/=;info=<https://example.com/cert.pem>;alg=ES256",
