@@ -10,3 +10,5 @@ publish = false
 [dependencies]
 sofia-bnf = { workspace = true }
 sofia-su = { workspace = true }
+thiserror = { workspace = true }
+hex = { workspace = true }
