@@ -475,14 +475,23 @@ fn assemble_local_infos(
     Ok(infos)
 }
 
+fn should_include_ipv6_loopback(target_is_linux: bool, enumerated: bool) -> bool {
+    // On Linux, a missing or empty `/proc/net/if_inet6` means IPv6 is
+    // disabled or at least not enumerable in the kernel.  Do not fabricate a
+    // `::1` interface there.  Other platforms do not expose that capability
+    // signal through `/proc`, so retain the portable loopback fallback.
+    enumerated || !target_is_linux
+}
+
 /// Enumerates local interface addresses without unsafe code or native
 /// dependencies.
 ///
 /// On Linux this reads `/proc/net/fib_trie` and `/proc/net/if_inet6`, then
 /// supplements them with the route-selected primary IPv4 address and the
-/// loopback address.  On other platforms it falls back to the loopback and
-/// route-selected addresses where available.  Interface names and indices
-/// are optional metadata and may be absent.
+/// loopback address.  IPv6 loopback is added only when the kernel enumerates
+/// it.  On other platforms it falls back to the loopback and route-selected
+/// addresses where available.  Interface names and indices are optional
+/// metadata and may be absent.
 ///
 /// # Errors
 ///
@@ -491,7 +500,6 @@ fn assemble_local_infos(
 /// otherwise tolerated and answered with loopback/route-derived fallbacks.
 pub fn local_interfaces() -> Result<Vec<LocalInfo>> {
     let ipv6_interfaces = parse_linux_ipv6_interfaces();
-    let linux_ipv6_known = std::path::Path::new("/proc/net/if_inet6").exists();
     let ipv6_loopback_enumerated = ipv6_interfaces
         .iter()
         .any(|info| info.address == IpAddr::V6(Ipv6Addr::LOCALHOST));
@@ -500,7 +508,7 @@ pub fn local_interfaces() -> Result<Vec<LocalInfo>> {
         parse_linux_ipv4_locals(),
         ipv6_interfaces,
         primary_ipv4(),
-        ipv6_loopback_enumerated || !linux_ipv6_known,
+        should_include_ipv6_loopback(cfg!(target_os = "linux"), ipv6_loopback_enumerated),
     )
 }
 
@@ -602,5 +610,13 @@ Local:
         assert_eq!(matching.len(), 2);
         assert!(matching.iter().any(|info| info.interface_index == Some(2)));
         assert!(matching.iter().any(|info| info.interface_index == Some(3)));
+    }
+
+    #[test]
+    fn ipv6_loopback_fallback_is_conservative_on_linux() {
+        assert!(!should_include_ipv6_loopback(true, false));
+        assert!(should_include_ipv6_loopback(true, true));
+        assert!(should_include_ipv6_loopback(false, false));
+        assert!(should_include_ipv6_loopback(false, true));
     }
 }
