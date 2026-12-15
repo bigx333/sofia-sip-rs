@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use sofia_su::net::canonicalize_sockaddr;
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
@@ -310,6 +311,15 @@ enum LifetimeProbeReceiver {
     Probe,
 }
 
+fn source_probe_bind_address(destination: SocketAddr) -> SocketAddr {
+    let destination = canonicalize_sockaddr(destination);
+    let ip = match destination.ip() {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+    };
+    SocketAddr::new(ip, 0)
+}
+
 /// Cloneable asynchronous STUN client over a UDP socket.
 #[derive(Clone, Debug)]
 pub struct StunClient {
@@ -354,23 +364,32 @@ impl StunClient {
             .map_err(|error| StunError::network("reading local socket address", error))
     }
 
-    async fn source_addr_towards(&self, destination: SocketAddr) -> Result<SocketAddr> {
-        let local = self.local_addr()?;
+    async fn source_addr_towards(&self, destination: SocketAddr) -> Result<Option<SocketAddr>> {
+        let local = canonicalize_sockaddr(self.local_addr()?);
         if !local.ip().is_unspecified() {
-            return Ok(local);
+            return Ok(Some(local));
         }
 
-        let probe = UdpSocket::bind(SocketAddr::new(local.ip(), 0))
-            .await
-            .map_err(|error| StunError::network("binding source-address probe socket", error))?;
-        probe
-            .connect(destination)
-            .await
-            .map_err(|error| StunError::network("inferring UDP source address", error))?;
-        let inferred = probe
-            .local_addr()
-            .map_err(|error| StunError::network("reading inferred UDP source address", error))?;
-        Ok(SocketAddr::new(inferred.ip(), local.port()))
+        let destination = canonicalize_sockaddr(destination);
+        let probe = match UdpSocket::bind(source_probe_bind_address(destination)).await {
+            Ok(probe) => probe,
+            Err(error) => {
+                trace!(%error, "could not bind UDP source-address probe socket");
+                return Ok(None);
+            }
+        };
+        if let Err(error) = probe.connect(destination).await {
+            trace!(%error, %destination, "could not infer UDP source address");
+            return Ok(None);
+        }
+        let inferred = match probe.local_addr() {
+            Ok(inferred) => inferred,
+            Err(error) => {
+                trace!(%error, "could not read inferred UDP source address");
+                return Ok(None);
+            }
+        };
+        Ok(Some(SocketAddr::new(inferred.ip(), local.port())))
     }
 
     /// Returns the immutable configuration.
@@ -774,7 +793,10 @@ impl StunClient {
                 )
             });
 
-        let local_source = self.source_addr_towards(primary_server).await?;
+        let Some(local_source) = self.source_addr_towards(primary_server).await? else {
+            first.nat_type = NatType::Unknown;
+            return Ok(first);
+        };
         if first.mapped_address == Some(local_source) {
             first.nat_type = if second {
                 NatType::OpenInternet
@@ -1042,5 +1064,25 @@ impl Drop for StunKeepalive {
         if let Some(task) = self.task.take() {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_probe_uses_the_canonical_destination_address_family() {
+        let ipv4_mapped: SocketAddr = "[::ffff:127.0.0.1]:3478".parse().unwrap();
+        assert_eq!(
+            source_probe_bind_address(ipv4_mapped),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+        );
+
+        let ipv6: SocketAddr = "[2001:db8::1]:3478".parse().unwrap();
+        assert_eq!(
+            source_probe_bind_address(ipv6),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
+        );
     }
 }
