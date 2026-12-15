@@ -74,7 +74,7 @@ fn test_session() {
     // Upstream configuration mode returns before its post-processing pass,
     // so zero-port media are not marked rejected there. Their mode is still
     // inactive here because media attribute parsing itself treats port zero
-    // as inactive before discarding the rtpmap attributes.
+    // as inactive while preserving the rtpmap attributes.
     assert!(!media.rejected);
     assert_eq!(media.mode, SdpMode::INACTIVE);
 
