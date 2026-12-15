@@ -271,12 +271,11 @@ impl SresResolver {
         let packet = self.exchange_query(name, qtype).await?;
         let answers = packet.answers.clone();
 
-        // Positive answer and relevant additional records are useful even
-        // when the direct query result is a CNAME or an error. Authority
-        // SOA records are still consulted for the negative TTL below, but
-        // authority/additional data unrelated to the query is not admitted
-        // to the cache.
-        cache_response_records(&self.cache, &packet, name);
+        // Positive answer-chain records are useful even when the direct
+        // query result is a CNAME or an error. Authority SOA records are
+        // still consulted for the negative TTL below, while authority and
+        // additional section data is deliberately kept out of the cache.
+        cache_response_records(&self.cache, &packet, name, qtype);
 
         match packet.header.response_code {
             ResponseCode::NoError => {}
@@ -536,15 +535,16 @@ fn validate_response_packet(
     Ok(())
 }
 
-/// Caches answer records and additional-section records related to them.
+/// Caches records that are part of the answer chain for this query.
 ///
-/// Authority-section data is deliberately not cached: this resolver uses it
-/// for negative TTL calculation, but accepting unrelated authority or
-/// additional records would let one response poison cache entries for names
-/// outside the resolution chain. CNAME, SRV, MX, NAPTR, and PTR targets are
-/// treated as related because those records are exactly the indirections a
-/// resolver must chase.
-fn cache_response_records(cache: &SresCache, packet: &Packet, query_name: &str) {
+/// Authority and additional section data is deliberately not cached: this
+/// resolver uses authority SOA data for negative TTL calculation, but glue
+/// and other extra-section records can cross administrative boundaries and
+/// are not needed for correctness because indirection targets are explicitly
+/// re-queried when they are not already cached. Within the answer section,
+/// CNAME, SRV, MX, NAPTR, and PTR targets are treated as part of the chain
+/// because those records are exactly the indirections a resolver must chase.
+fn cache_response_records(cache: &SresCache, packet: &Packet, query_name: &str, qtype: RecordType) {
     let mut trusted_names = HashSet::new();
     if let Some(query_name) = canonical_cache_name(query_name) {
         trusted_names.insert(query_name);
@@ -553,7 +553,7 @@ fn cache_response_records(cache: &SresCache, packet: &Packet, query_name: &str) 
     let mut processed = HashSet::new();
     loop {
         let mut added_name = false;
-        for (index, record) in packet.answers.iter().chain(&packet.additionals).enumerate() {
+        for (index, record) in packet.answers.iter().enumerate() {
             let Some(owner) = canonical_cache_name(&record.name) else {
                 continue;
             };
@@ -574,8 +574,14 @@ fn cache_response_records(cache: &SresCache, packet: &Packet, query_name: &str) 
         }
     }
 
-    for record in packet.answers.iter().chain(&packet.additionals) {
-        if canonical_cache_name(&record.name).is_some_and(|owner| trusted_names.contains(&owner)) {
+    for record in &packet.answers {
+        let cacheable_type = qtype == RecordType::Any
+            || record.record_type() == qtype
+            || record.record_type() == RecordType::Cname;
+        if cacheable_type
+            && canonical_cache_name(&record.name)
+                .is_some_and(|owner| trusted_names.contains(&owner))
+        {
             let _ = cache.insert(record.clone());
         }
     }
@@ -772,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn response_caching_accepts_related_records_but_not_unrelated_glue() {
+    fn response_caching_accepts_answer_chain_but_not_extra_section_glue() {
         let cache = SresCache::new();
         let mut packet = Packet::new_query(1, "_sip._tcp.example.com.", RecordType::Srv);
         packet.answers.push(ResourceRecord::new(
@@ -801,15 +807,15 @@ mod tests {
             RData::A(Ipv4Addr::new(192, 0, 2, 12)),
         ));
 
-        cache_response_records(&cache, &packet, "_sip._tcp.example.com.");
+        cache_response_records(&cache, &packet, "_sip._tcp.example.com.", RecordType::Srv);
         assert!(matches!(
             cache.get("_sip._tcp.example.com", RecordType::Srv),
             CacheLookup::Positive(_)
         ));
-        assert!(matches!(
+        assert_eq!(
             cache.get("server.example.com", RecordType::A),
-            CacheLookup::Positive(_)
-        ));
+            CacheLookup::Miss
+        );
         assert_eq!(
             cache.get("unrelated.example.net", RecordType::A),
             CacheLookup::Miss
