@@ -1131,9 +1131,7 @@ impl MessageParser {
         let mut parser = Self::new(mode);
         parser.buffer.extend_from_slice(input);
         parser.eof = true;
-        let mut messages = parser
-            .extract_available()
-            .map_err(|error| error.error)?;
+        let mut messages = parser.extract_available().map_err(|error| error.error)?;
         parser.discard_leading_lws();
         if !parser.buffer.is_empty() {
             return Err(MsgError::IncompleteMessage);

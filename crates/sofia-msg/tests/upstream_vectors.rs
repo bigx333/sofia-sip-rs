@@ -923,7 +923,10 @@ fn header_section_requires_empty_separator() {
 fn max_size_limits_only_incomplete_buffered_messages() {
     let mut parser = MessageParser::sip().with_max_size(8);
     let error = parser.feed(b"INVITE sip:a SIP/2.0\r\n").unwrap_err();
-    assert!(matches!(error.error, sofia_msg::MsgError::MessageTooLarge { .. }));
+    assert!(matches!(
+        error.error,
+        sofia_msg::MsgError::MessageTooLarge { .. }
+    ));
     assert!(error.messages.is_empty());
 
     let wire = b"INVITE sip:a SIP/2.0\r\nContent-Length: 0\r\n\r\n";
@@ -1197,7 +1200,6 @@ fn http_single_token_version_is_accepted_but_sip_requires_slash() {
     .is_err());
 }
 
-
 #[test]
 fn malformed_transfer_encoding_is_critical_even_without_body() {
     assert!(MessageParser::parse_datagram(
@@ -1212,13 +1214,11 @@ fn malformed_transfer_encoding_is_critical_even_without_body() {
     .is_ok());
 }
 
-
 #[test]
 fn adjacent_multipart_delimiters_are_rejected_without_panicking() {
     assert!(Multipart::parse(b"--b\r\n--b--\r\n", Some(b"b")).is_err());
     assert!(Multipart::parse(b"--b\r\n\r\npart\r\n--b\r\n--b--\r\n", Some(b"b")).is_err());
 }
-
 
 #[test]
 fn sip_compact_content_length_frames_body_by_default() {
@@ -1243,7 +1243,6 @@ fn sip_compact_content_length_frames_body_by_default() {
     .unwrap();
     assert!(msg.header(b"From").is_some());
 }
-
 
 #[test]
 fn pipeline_error_preserves_completed_messages() {
