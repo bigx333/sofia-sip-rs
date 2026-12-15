@@ -342,3 +342,32 @@ fn eof_header_tolerance_does_not_create_a_body() {
         assert!(msg.body.is_empty(), "ending {ending:?}: {:?}", msg.body);
     }
 }
+
+#[test]
+fn valid_extension_method_tokens_pass_message_framing() {
+    for method in ["FOO+BAR", "FOO`BAR", "FOO%BAR", "FOO$BAR"] {
+        let wire = format!("{method} sip:bob@example.com SIP/2.0\r\nContent-Length: 0\r\n\r\n");
+        let msg = SipMessage::parse(&wire).unwrap();
+        assert_eq!(
+            msg.request_line().unwrap().method,
+            SipMethod::Extension(method.into())
+        );
+        assert_eq!(
+            text(msg.start_line.encode()),
+            format!("{method} sip:bob@example.com SIP/2.0")
+        );
+    }
+
+    let eof = "FOO+BAR sip:bob@example.com SIP/2.0\r\nVia: SIP/2.0/UDP host\r\n";
+    assert_eq!(
+        SipMessage::parse(eof)
+            .unwrap()
+            .request_line()
+            .unwrap()
+            .method,
+        SipMethod::Extension("FOO+BAR".into())
+    );
+
+    let invalid = "FOO{BAR sip:bob@example.com SIP/2.0\r\nContent-Length: 0\r\n\r\n";
+    assert!(SipMessage::parse(invalid).is_err());
+}

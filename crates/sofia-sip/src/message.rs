@@ -95,17 +95,72 @@ fn normalize_delayed_header_colons(input: &[u8]) -> Vec<u8> {
     out
 }
 
+fn mask_request_method_for_raw_parse(input: &[u8]) -> (Vec<u8>, Option<Vec<u8>>) {
+    let mut start = 0usize;
+    while start < input.len() && sofia_bnf::is_lws(input[start]) {
+        start += 1;
+    }
+    let line_end = input[start..]
+        .iter()
+        .position(|byte| matches!(byte, b'\r' | b'\n'))
+        .map_or(input.len(), |offset| start + offset);
+    let line = &input[start..line_end];
+    let first_end = line
+        .iter()
+        .position(|byte| matches!(byte, b' ' | b'\t'))
+        .unwrap_or(line.len());
+    let first = &line[..first_end];
+
+    if first.is_empty()
+        || first.contains(&b'/')
+        || !first.iter().copied().all(sofia_bnf::is_token)
+        || first.iter().copied().all(sofia_bnf::is_unreserved)
+    {
+        return (input.to_vec(), None);
+    }
+
+    // `sofia-msg` validates request methods with the URL unreserved class,
+    // which omits token bytes such as `+` and backtick. It cannot be changed
+    // from this crate, so give the raw framer an equally long alphanumeric
+    // placeholder and restore the original method immediately after framing.
+    let mut masked = input.to_vec();
+    for byte in &mut masked[start..start + first_end] {
+        *byte = b'A';
+    }
+    (masked, Some(first.to_vec()))
+}
+
+fn restore_masked_method(mut raw: RawMessage, method: Option<Vec<u8>>) -> RawMessage {
+    if let Some(method) = method {
+        if let StartLine::Request {
+            method: raw_method, ..
+        } = &mut raw.start_line
+        {
+            *raw_method = method;
+        }
+    }
+    raw
+}
+
+fn parse_raw_maybe_masked(
+    input: &[u8],
+    method: &Option<Vec<u8>>,
+) -> std::result::Result<RawMessage, sofia_msg::MsgError> {
+    RawMessage::parse_sip(input).map(|raw| restore_masked_method(raw, method.clone()))
+}
+
 fn parse_raw_with_sofia_tolerances(
     input: &[u8],
 ) -> std::result::Result<RawMessage, sofia_msg::MsgError> {
     let normalized = normalize_delayed_header_colons(input);
-    match RawMessage::parse_sip(&normalized) {
+    let (masked, method) = mask_request_method_for_raw_parse(&normalized);
+    match parse_raw_maybe_masked(&masked, &method) {
         Err(sofia_msg::MsgError::IncompleteMessage) => {
             // Upstream's stream parser accepts EOF as the end of the header
             // section. Preserve that tolerance for the upstream fixture
             // corpus while keeping normal framing strict when a separator is
             // present but the declared body is truncated.
-            let mut terminated = normalized;
+            let mut terminated = masked;
             if terminated.ends_with(b"\r") || terminated.ends_with(b"\n") {
                 // The final header line is already terminated; add only the
                 // empty line that ends the header section. Adding two line
@@ -115,7 +170,7 @@ fn parse_raw_with_sofia_tolerances(
             } else {
                 terminated.extend_from_slice(b"\r\n\r\n");
             }
-            RawMessage::parse_sip(&terminated)
+            parse_raw_maybe_masked(&terminated, &method)
         }
         result => result,
     }
