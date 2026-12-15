@@ -1301,10 +1301,10 @@ fn split_key_method(text: &str) -> Option<(&str, KeyDelimiter, &str)> {
     if rest.is_empty() {
         return Some((method, KeyDelimiter::End, ""));
     }
-    if rest.starts_with(':') {
+    if let Some(material) = rest.strip_prefix(':') {
         // Only the first colon separates the key method from its material;
         // subsequent colons are valid key data.
-        return Some((method, KeyDelimiter::Colon, &rest[1..]));
+        return Some((method, KeyDelimiter::Colon, material));
     }
     let delimiter_len = rest.chars().next()?.len_utf8();
     Some((
