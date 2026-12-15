@@ -332,6 +332,18 @@ impl SresResolver {
                         }
                     },
                     Err(error) => {
+                        if response_indicates_truncation(&response) {
+                            debug!(%server, %name, %qtype, "malformed truncated UDP response; retrying over TCP");
+                            match tcp_fallback_exchange(server, &query, id, name, qtype, timeout)
+                                .await
+                            {
+                                Ok(packet) => return Ok(packet),
+                                Err(error) => {
+                                    last_error = Some(error);
+                                    continue;
+                                }
+                            }
+                        }
                         last_error = Some(error);
                         continue;
                     }
@@ -339,22 +351,8 @@ impl SresResolver {
 
                 if packet.header.truncated {
                     debug!(%server, %name, %qtype, "UDP response truncated; retrying over TCP");
-                    match tcp_exchange(server, &query, timeout).await {
-                        Ok(tcp_response) => match Packet::decode(&tcp_response) {
-                            Ok(tcp_packet) => {
-                                match validate_response_packet(&tcp_packet, id, name, qtype) {
-                                    Ok(()) => return Ok(tcp_packet),
-                                    Err(error) => {
-                                        last_error = Some(error);
-                                        continue;
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                last_error = Some(error);
-                                continue;
-                            }
-                        },
+                    match tcp_fallback_exchange(server, &query, id, name, qtype, timeout).await {
+                        Ok(packet) => return Ok(packet),
                         Err(error) => {
                             last_error = Some(error);
                             continue;
@@ -389,6 +387,24 @@ impl SresResolver {
     }
 }
 
+fn response_indicates_truncation(response: &Bytes) -> bool {
+    response.len() >= 4 && response[2] & 0x02 != 0
+}
+
+async fn tcp_fallback_exchange(
+    server: SocketAddr,
+    query: &Bytes,
+    expected_id: u16,
+    expected_name: &str,
+    expected_qtype: RecordType,
+    timeout: Duration,
+) -> Result<Packet, SresError> {
+    let response = tcp_exchange(server, query, timeout).await?;
+    let packet = Packet::decode(&response)?;
+    validate_response_packet(&packet, expected_id, expected_name, expected_qtype)?;
+    Ok(packet)
+}
+
 fn canonical_cache_name(name: &str) -> Option<String> {
     canonicalize_domain(name).ok()
 }
@@ -402,15 +418,6 @@ fn target_names(record: &ResourceRecord) -> Vec<&str> {
         _ => Vec::new(),
     }
 }
-
-/// Caches answer records and additional-section records related to them.
-///
-/// Authority-section data is deliberately not cached: this resolver uses it
-/// for negative TTL calculation, but accepting unrelated authority or
-/// additional records would let one response poison cache entries for names
-/// outside the resolution chain. CNAME, SRV, MX, NAPTR, and PTR targets are
-/// treated as related because those records are exactly the indirections a
-/// resolver must chase.
 
 fn validate_response_packet(
     packet: &Packet,
@@ -441,6 +448,14 @@ fn validate_response_packet(
     Ok(())
 }
 
+/// Caches answer records and additional-section records related to them.
+///
+/// Authority-section data is deliberately not cached: this resolver uses it
+/// for negative TTL calculation, but accepting unrelated authority or
+/// additional records would let one response poison cache entries for names
+/// outside the resolution chain. CNAME, SRV, MX, NAPTR, and PTR targets are
+/// treated as related because those records are exactly the indirections a
+/// resolver must chase.
 fn cache_response_records(cache: &SresCache, packet: &Packet, query_name: &str) {
     let mut trusted_names = HashSet::new();
     if let Some(query_name) = canonical_cache_name(query_name) {

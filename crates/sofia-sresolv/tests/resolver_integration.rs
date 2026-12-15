@@ -371,3 +371,24 @@ async fn zero_soa_minimum_disables_negative_caching() {
     }
     assert_eq!(server.query_count(), 2);
 }
+
+#[tokio::test]
+async fn malformed_truncated_udp_response_still_falls_back_to_tcp() {
+    let mut zone = DnsZone::new();
+    zone.insert(a("partial.example.com", Ipv4Addr::new(192, 0, 2, 98)));
+    let server = MockDnsServer::start(zone).await;
+    server.set_malformed_truncate_udp(true);
+    let resolver = resolver_for(&server);
+
+    let records = resolver
+        .resolve("partial.example.com", RecordType::A)
+        .await
+        .unwrap();
+    assert!(matches!(records[0].data, RData::A(_)));
+    let protocols = server
+        .queries()
+        .iter()
+        .map(|query| query.protocol)
+        .collect::<Vec<_>>();
+    assert_eq!(protocols, vec![QueryProtocol::Udp, QueryProtocol::Tcp]);
+}
