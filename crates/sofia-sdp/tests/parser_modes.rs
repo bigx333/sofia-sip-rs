@@ -447,6 +447,7 @@ fn permissive_non_rtp_format_delimiters_are_canonicalized_like_upstream() {
 #[test]
 fn extended_rtp_protocols_are_recognized() {
     for (wire, proto) in [
+        ("UDP/TLS/RTP/SAVP", SdpProto::Srtp),
         ("RTP/SAVPF", SdpProto::ExtendedSrtp),
         ("UDP/TLS/RTP/SAVPF", SdpProto::ExtendedSrtp),
         ("RTP/AVPF", SdpProto::ExtendedRtp),
@@ -458,6 +459,12 @@ fn extended_rtp_protocols_are_recognized() {
         let session = parse_sdp(input, SdpParseFlags::empty()).unwrap();
         assert_eq!(session.media[0].proto, proto, "{wire}");
         assert_eq!(session.media[0].proto_name, wire, "{wire}");
+        assert!(
+            print_sdp(&session, SdpPrintFlags::empty())
+                .unwrap()
+                .contains(&format!("m=audio 4000 {wire} 0\r\n")),
+            "{wire}"
+        );
         assert!(sdp_media_has_rtp(&session.media[0]), "{wire}");
         assert_eq!(
             sdp_media_uses_rtp(&session.media[0]),

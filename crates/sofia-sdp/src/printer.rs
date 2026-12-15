@@ -385,6 +385,9 @@ fn render_media(
         SdpProto::Tcp => "tcp",
         SdpProto::Udp => "udp",
         SdpProto::Rtp => "RTP/AVP",
+        SdpProto::Srtp if media.proto_name.eq_ignore_ascii_case("UDP/TLS/RTP/SAVP") => {
+            "UDP/TLS/RTP/SAVP"
+        }
         SdpProto::Srtp => "RTP/SAVP",
         SdpProto::Udptl => "udptl",
         SdpProto::Msrp => "TCP/MSRP",

@@ -1138,6 +1138,7 @@ pub(crate) fn media_proto_from_name(name: &str) -> (SdpProto, String) {
     let canonical = match proto {
         SdpProto::Any => "*",
         SdpProto::Rtp => "RTP/AVP",
+        SdpProto::Srtp if name.eq_ignore_ascii_case("UDP/TLS/RTP/SAVP") => "UDP/TLS/RTP/SAVP",
         SdpProto::Srtp => "RTP/SAVP",
         SdpProto::ExtendedSrtp if name.eq_ignore_ascii_case("UDP/TLS/RTP/SAVPF") => {
             "UDP/TLS/RTP/SAVPF"
