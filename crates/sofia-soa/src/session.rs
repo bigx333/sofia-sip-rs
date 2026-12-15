@@ -952,10 +952,10 @@ impl SoaSession {
             new_mappings = Some((user_to_session, session_to_user));
         }
 
-        if matches!(
-            action,
-            OfferAnswerAction::GenerateAnswer | OfferAnswerAction::ProcessAnswer
-        ) && self.local_remote_version != remote_version
+        let remote_version_changed = self.local_remote_version != remote_version;
+        let apply_remote_answer = action == OfferAnswerAction::ProcessAnswer;
+        if (action == OfferAnswerAction::GenerateAnswer && remote_version_changed)
+            || apply_remote_answer
         {
             let remote_sdp = remote.as_ref().expect("remote checked above");
             if reject_is_needed(&local, remote_sdp) {
@@ -985,8 +985,7 @@ impl SoaSession {
             );
         }
 
-        if action == OfferAnswerAction::ProcessAnswer && self.local_remote_version != remote_version
-        {
+        if action == OfferAnswerAction::ProcessAnswer {
             let remote_sdp = remote.as_ref().expect("remote checked above");
             session_upgrade_rtpmaps(&self.config, &mut local, remote_sdp);
         }

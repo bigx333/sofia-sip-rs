@@ -105,7 +105,7 @@ fn reinvite_codec_change_renegotiates_and_bumps_origin_version() {
     )
     .unwrap();
     b.set_user_sdp(
-        "m=audio 5004 RTP/AVP 0 8 18\r\n\
+        "m=audio 5004 RTP/AVP 18 0 8\r\n\
          a=rtpmap:18 G729/8000\r\n",
     )
     .unwrap();
@@ -866,6 +866,25 @@ fn large_ordered_sessions_reuse_and_reject_many_media_slots() {
         a.local_sdp().unwrap().media[0].media_type,
         SdpMediaType::Image
     );
+}
+
+#[test]
+fn repeated_answer_to_a_changed_offer_is_still_applied() {
+    let mut a = endpoint("127.0.0.2", "m=audio 5008 RTP/AVP 0\r\n");
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0\r\n");
+    let (_, first_answer) = complete_roundtrip(&mut a, &mut b);
+
+    a.set_user_sdp("m=audio 5008 RTP/AVP 0 8\r\n").unwrap();
+    a.generate_offer().unwrap();
+    let offer = a.local_sdp_str().unwrap().to_owned();
+    b.set_remote_sdp(offer).unwrap();
+    b.generate_answer().unwrap();
+    let repeated_answer = b.local_sdp_str().unwrap().to_owned();
+    assert_eq!(repeated_answer, first_answer);
+
+    assert!(!a.set_remote_sdp(repeated_answer).unwrap());
+    a.process_answer().unwrap();
+    assert_eq!(rtp_encodings(a.local_sdp().unwrap(), 0), ["PCMU"]);
 }
 
 #[test]
