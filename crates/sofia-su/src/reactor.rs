@@ -250,10 +250,15 @@ impl TimerShared {
         }
     }
 
-    fn mark_fired(&self, deadline: Instant, mode: TimerMode) {
+    /// Marks a previously observed expiry as consumed.
+    ///
+    /// Returns false when a reset or cancellation won the race to update the
+    /// shared state after the waiter took its snapshot.  The waiter must then
+    /// discard that stale snapshot and observe the replacement state.
+    fn mark_fired(&self, deadline: Instant, mode: TimerMode) -> bool {
         let mut state = self.state.lock().expect("timer state poisoned");
         if state.cancelled || !state.active || state.deadline != deadline || state.mode != mode {
-            return;
+            return false;
         }
         match mode {
             TimerMode::OneShot => {
@@ -267,6 +272,7 @@ impl TimerShared {
                 state.deadline = Instant::now() + period;
             }
         }
+        true
     }
 }
 
@@ -374,8 +380,10 @@ impl SuTimer {
 
             let now = Instant::now();
             if snapshot.deadline <= now {
-                self.shared.mark_fired(snapshot.deadline, snapshot.mode);
-                return Ok(snapshot.deadline);
+                if self.shared.mark_fired(snapshot.deadline, snapshot.mode) {
+                    return Ok(snapshot.deadline);
+                }
+                continue;
             }
 
             let sleep = time::sleep_until(snapshot.deadline);
@@ -387,9 +395,12 @@ impl SuTimer {
                     // re-read it rather than trusting the notification order.
                 }
                 _ = &mut sleep => {
-                    self.shared
-                        .mark_fired(snapshot.deadline, snapshot.mode);
-                    return Ok(snapshot.deadline);
+                    if self
+                        .shared
+                        .mark_fired(snapshot.deadline, snapshot.mode)
+                    {
+                        return Ok(snapshot.deadline);
+                    }
                 }
             }
         }
@@ -459,5 +470,39 @@ impl TimerHandle {
     pub fn deadline(&self) -> Option<Instant> {
         let snapshot = self.shared.snapshot();
         snapshot.active.then_some(snapshot.deadline)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_fire_snapshot_is_rejected_after_reset() {
+        let timer = SuTimer::oneshot(Duration::from_secs(60));
+        let original = timer.shared.snapshot();
+        let replacement_deadline = original.deadline + Duration::from_secs(1);
+
+        assert!(timer.shared.reset_preserving_mode_at(replacement_deadline));
+        assert!(!timer.shared.mark_fired(original.deadline, original.mode));
+
+        let replacement = timer.shared.snapshot();
+        assert!(replacement.active);
+        assert_eq!(replacement.deadline, replacement_deadline);
+
+        assert!(timer
+            .shared
+            .mark_fired(replacement.deadline, replacement.mode));
+        assert!(!timer.shared.snapshot().active);
+    }
+
+    #[test]
+    fn stale_fire_snapshot_is_rejected_after_cancellation() {
+        let timer = SuTimer::oneshot(Duration::from_secs(60));
+        let original = timer.shared.snapshot();
+
+        assert!(timer.shared.cancel());
+        assert!(!timer.shared.mark_fired(original.deadline, original.mode));
+        assert!(timer.shared.snapshot().cancelled);
     }
 }
