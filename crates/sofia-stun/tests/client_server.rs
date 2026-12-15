@@ -468,6 +468,26 @@ async fn lifetime_discovery_uses_response_address_probe_on_loopback() {
 }
 
 #[tokio::test]
+async fn lifetime_discovery_surfaces_response_address_rejection() {
+    let (client, server) = client_and_server(fast_config(), StunMiniServerConfig::default()).await;
+
+    let error = client
+        .discover_lifetime_with_options(
+            server.local_addr().unwrap(),
+            LifetimeOptions {
+                initial_estimate: Duration::from_millis(10),
+                maximum: Duration::from_millis(40),
+                confidence: Duration::from_millis(10),
+                response_timeout: Duration::from_millis(100),
+            },
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, StunError::ErrorResponse { code: 600, .. }));
+}
+
+#[tokio::test]
 async fn lifetime_discovery_refreshes_the_original_mapping_between_probes() {
     let (client, server) = client_and_server(
         fast_config(),

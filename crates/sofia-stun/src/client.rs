@@ -791,12 +791,18 @@ impl StunClient {
                 .await
                 .map_err(|error| StunError::network("sending lifetime probe", error))?;
 
-            let received = Self::receive_matching(
-                &self.inner.socket,
-                &probe_request.transaction_id,
-                options.response_timeout,
-            )
-            .await?;
+            let received = tokio::select! {
+                received = Self::receive_matching(
+                    &self.inner.socket,
+                    &probe_request.transaction_id,
+                    options.response_timeout,
+                ) => received?,
+                received = Self::receive_matching(
+                    &second_socket,
+                    &probe_request.transaction_id,
+                    options.response_timeout,
+                ) => received?,
+            };
 
             let mut probe_succeeded = false;
             if let Some((response, packet, _peer)) = received {
