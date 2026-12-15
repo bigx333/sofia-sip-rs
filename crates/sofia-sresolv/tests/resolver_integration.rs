@@ -416,3 +416,29 @@ async fn server_failure_tries_secondary_nameserver() {
     assert_eq!(failing.query_count(), 1);
     assert_eq!(answering.query_count(), 1);
 }
+
+#[tokio::test]
+async fn nxdomain_after_cname_is_cached_at_missing_target_without_erasing_alias() {
+    let mut zone = DnsZone::new();
+    zone.insert(soa("example.com", 30));
+    zone.insert(cname("alias.example.com", "missing-target.example.com"));
+    let server = MockDnsServer::start(zone).await;
+    let resolver = resolver_for(&server);
+
+    let error = resolver
+        .resolve("alias.example.com", RecordType::A)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, SresError::NoSuchName(_)));
+    assert!(matches!(
+        resolver.cache().get("alias.example.com", RecordType::Cname),
+        CacheLookup::Positive(_)
+    ));
+    assert_eq!(
+        resolver
+            .cache()
+            .get("missing-target.example.com", RecordType::A),
+        CacheLookup::Negative(NegativeKind::NxDomain)
+    );
+    assert_eq!(server.query_count(), 1);
+}

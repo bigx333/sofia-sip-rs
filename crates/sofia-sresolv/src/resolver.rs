@@ -264,8 +264,9 @@ impl SresResolver {
             ResponseCode::NoError => {}
             ResponseCode::NameError => {
                 let ttl = negative_ttl(&packet);
+                let missing_name = nxdomain_cache_name(&packet, name);
                 let _ = self.cache.insert_negative(
-                    name,
+                    &missing_name,
                     qtype,
                     NegativeKind::NxDomain,
                     Duration::from_secs(ttl),
@@ -422,6 +423,34 @@ impl SresResolver {
             .copied()
             .collect::<Vec<_>>()
     }
+}
+
+fn nxdomain_cache_name(packet: &Packet, query_name: &str) -> String {
+    let mut current = canonicalize_domain(query_name).unwrap_or_else(|_| query_name.to_owned());
+    let mut visited = HashSet::new();
+
+    for _ in 0..16 {
+        if !visited.insert(current.clone()) {
+            break;
+        }
+        let next = packet.answers.iter().find_map(|record| {
+            let RData::Cname(target) = &record.data else {
+                return None;
+            };
+            let owner = canonical_cache_name(&record.name)?;
+            if owner == current {
+                canonical_cache_name(target)
+            } else {
+                None
+            }
+        });
+        let Some(next) = next else {
+            break;
+        };
+        current = next;
+    }
+
+    current
 }
 
 fn retryable_dns_error(code: ResponseCode) -> bool {
