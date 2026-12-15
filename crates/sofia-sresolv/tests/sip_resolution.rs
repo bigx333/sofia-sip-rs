@@ -890,3 +890,44 @@ async fn numeric_explicit_tls_without_port_uses_tls_default_port() {
     assert_eq!(results[0].address.port(), 5061);
     assert_eq!(server.query_count(), 0);
 }
+
+#[tokio::test]
+async fn unsupported_naptr_flags_do_not_hide_later_processable_order() {
+    let mut zone = DnsZone::new();
+    zone.insert(naptr(
+        "flags2.example.com",
+        10,
+        50,
+        "u",
+        "SIP+D2U",
+        "_sip._udp.flags2.example.com",
+    ));
+    zone.insert(naptr(
+        "flags2.example.com",
+        20,
+        50,
+        "s",
+        "SIP+D2T",
+        "_sip._tcp.flags2.example.com",
+    ));
+    zone.insert(srv(
+        "_sip._tcp.flags2.example.com",
+        1,
+        100,
+        5060,
+        "tcp.flags2.example.com",
+    ));
+    zone.insert(a("tcp.flags2.example.com", Ipv4Addr::new(192, 0, 2, 121)));
+    let (_server, resolver) = sip_resolver(zone).await;
+
+    let results = resolver
+        .resolve_uri("sip:flags2.example.com")
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].transport, SipTransport::Tcp);
+    assert_eq!(
+        results[0].address,
+        socket(Ipv4Addr::new(192, 0, 2, 121), 5060)
+    );
+}

@@ -668,6 +668,13 @@ impl SresSipResolver {
                 continue;
             }
 
+            if !flags.eq_ignore_ascii_case("s") && !flags.eq_ignore_ascii_case("a") {
+                // Unsupported or non-terminal NAPTR rules are not applicable
+                // to RFC 3263 processing. They must not lock in their order
+                // and hide a usable rule at a later order.
+                continue;
+            }
+
             if let Some(selected) = selected_order {
                 if selected != *order {
                     break;
@@ -676,13 +683,11 @@ impl SresSipResolver {
                 selected_order = Some(*order);
             }
 
-            if flags.eq_ignore_ascii_case("s") || flags.eq_ignore_ascii_case("a") {
-                choices.push(NaptrChoice {
-                    flags: flags.clone(),
-                    replacement: replacement.clone(),
-                    transport,
-                });
-            }
+            choices.push(NaptrChoice {
+                flags: flags.clone(),
+                replacement: replacement.clone(),
+                transport,
+            });
         }
 
         if !saw_sip_service {
