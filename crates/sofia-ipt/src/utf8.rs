@@ -492,50 +492,62 @@ pub fn ucs4len(input: &[Ucs4]) -> usize {
         .unwrap_or(input.len())
 }
 
-/// Compares two NUL-terminated UCS-2 strings.
+/// Compares two NUL-terminated UCS-2 strings using upstream's exact scan.
+///
+/// This preserves the nonstandard behavior of `ucs2cmp()`: differing
+/// nonzero elements are skipped, and comparison stops with zero at the first
+/// equal element. Consequently, strings with an equal first element compare
+/// equal regardless of their suffixes.
 pub fn ucs2cmp(left: &[Ucs2], right: &[Ucs2]) -> i32 {
     ucs2ncmp(left, right, left.len().max(right.len()).saturating_add(1))
 }
 
-/// Compares at most `n` elements of two NUL-terminated UCS-2 strings.
+/// Compares at most `n` elements using upstream's exact `ucs2ncmp()` scan.
+///
+/// This is not a lexicographic comparison. It returns the difference found
+/// at a terminating zero or at the end of the scan, but returns zero when an
+/// equal element is reached first.
 pub fn ucs2ncmp(left: &[Ucs2], right: &[Ucs2], n: usize) -> i32 {
+    let mut difference = 0;
+
     for index in 0..n {
         let a = left.get(index).copied().unwrap_or(0);
         let b = right.get(index).copied().unwrap_or(0);
-        let difference = i32::from(a) - i32::from(b);
+        difference = i32::from(a) - i32::from(b);
 
-        if difference != 0 {
-            return difference;
-        }
-        if a == 0 || b == 0 {
-            return 0;
+        if difference == 0 || a == 0 || b == 0 {
+            break;
         }
     }
 
-    0
+    difference
 }
 
-/// Compares two NUL-terminated UCS-4 strings.
+/// Compares two NUL-terminated UCS-4 strings using upstream's exact scan.
+///
+/// This preserves the same nonstandard comparison behavior as [`ucs2cmp`].
 pub fn ucs4cmp(left: &[Ucs4], right: &[Ucs4]) -> i32 {
     ucs4ncmp(left, right, left.len().max(right.len()).saturating_add(1))
 }
 
-/// Compares at most `n` elements of two NUL-terminated UCS-4 strings.
+/// Compares at most `n` elements using upstream's exact `ucs4ncmp()` scan.
+///
+/// This is not a lexicographic comparison; see [`ucs2ncmp`] for the scan
+/// semantics preserved here.
 pub fn ucs4ncmp(left: &[Ucs4], right: &[Ucs4], n: usize) -> i32 {
+    let mut difference = 0;
+
     for index in 0..n {
         let a = left.get(index).copied().unwrap_or(0);
         let b = right.get(index).copied().unwrap_or(0);
-        let difference = a.wrapping_sub(b) as i32;
+        difference = a.wrapping_sub(b) as i32;
 
-        if difference != 0 {
-            return difference;
-        }
-        if a == 0 || b == 0 {
-            return 0;
+        if difference == 0 || a == 0 || b == 0 {
+            break;
         }
     }
 
-    0
+    difference
 }
 
 fn decode_validated(input: &[Utf8]) -> Result<Vec<(u32, usize)>, IptError> {

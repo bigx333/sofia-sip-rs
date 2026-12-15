@@ -396,14 +396,20 @@ fn utf8_strict_decode_reports_errors() {
 }
 
 #[test]
-fn ucs_comparison_helpers_match_c_string_semantics() {
+fn ucs_comparison_helpers_match_upstream_scan_semantics() {
     assert_eq!(utf8::ucs2cmp(&UCS2_TEST0, &UCS2_TEST0), 0);
-    assert!(utf8::ucs2cmp(&[0x41, 0], &[0x42, 0]) < 0);
-    assert_eq!(utf8::ucs2ncmp(&UCS2_TEST0, &[0x41, 0xc1, 0xffff, 0], 2), 0);
-    assert_ne!(utf8::ucs2ncmp(&UCS2_TEST0, &[0x41, 0xc1, 0xffff, 0], 3), 0);
+    assert_eq!(utf8::ucs2cmp(&[0x41, 0], &[0x42, 0]), 0);
+    assert_eq!(utf8::ucs2cmp(&[0x41, 0x58, 0], &[0x41, 0x59, 0]), 0);
+    assert_eq!(utf8::ucs2cmp(&[0x41, 0], &[0x42, 0x43, 0]), -0x43);
+    assert_eq!(utf8::ucs2ncmp(&[0x41, 0], &[0x42, 0], 1), -1);
+    assert_eq!(utf8::ucs2ncmp(&[0x41, 0], &[0x42, 0], 2), 0);
+    assert_eq!(utf8::ucs2ncmp(&UCS2_TEST0, &[0x41, 0xc1, 0xffff, 0], 3), 0);
 
     assert_eq!(utf8::ucs4cmp(&UCS4_TEST0, &UCS4_TEST0), 0);
-    assert!(utf8::ucs4cmp(&[0x41, 0], &[0x42, 0]) < 0);
-    assert_eq!(utf8::ucs4ncmp(&UCS4_TEST0, &[0x41, 0xc1, 0xffff, 0], 2), 0);
-    assert_ne!(utf8::ucs4ncmp(&UCS4_TEST0, &[0x41, 0xc1, 0xffff, 0], 3), 0);
+    assert_eq!(utf8::ucs4cmp(&[0x41, 0], &[0x42, 0]), 0);
+    assert_eq!(utf8::ucs4cmp(&[0x41, 0x58, 0], &[0x41, 0x59, 0]), 0);
+    assert_eq!(utf8::ucs4cmp(&[0x41, 0], &[0x42, 0x43, 0]), -0x43);
+    assert_eq!(utf8::ucs4ncmp(&[0x41, 0], &[0x42, 0], 1), -1);
+    assert_eq!(utf8::ucs4ncmp(&[0x41, 0], &[0x42, 0], 2), 0);
+    assert_eq!(utf8::ucs4ncmp(&UCS4_TEST0, &[0x41, 0xc1, 0xffff, 0], 3), 0);
 }
