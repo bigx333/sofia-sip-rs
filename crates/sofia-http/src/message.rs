@@ -328,6 +328,9 @@ fn parse_http09_simple_request(input: &[u8]) -> Option<RawMessage> {
     }
 
     let line = &input[start..first_end];
+    if line.contains(&0) {
+        return None;
+    }
     let parsed = HttpRequestLine::parse(line).ok()?;
     if parsed.version != HttpVersion::Http09 {
         return None;

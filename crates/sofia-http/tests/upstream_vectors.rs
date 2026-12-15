@@ -502,6 +502,7 @@ fn http09_empty_version_request_round_trip() {
     }
 
     assert!(HttpMessage::parse(b"GET /foo HTTP/1.0\r\n").is_err());
+    assert!(HttpMessage::parse(b"GET /foo\0HTTP/1.1\r\n").is_err());
 }
 
 #[test]
