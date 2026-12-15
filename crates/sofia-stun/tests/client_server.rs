@@ -313,7 +313,7 @@ async fn mini_server_advertises_changed_address_when_an_alternate_socket_exists(
 #[tokio::test]
 async fn mini_server_honors_change_request_with_an_alternate_socket() {
     let server = StunMiniServer::bind(loopback(0)).await.unwrap();
-    let alternate_socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let alternate_socket = UdpSocket::bind(loopback2(0)).await.unwrap();
     let alternate_address = server.add_socket(alternate_socket).unwrap();
     let socket = UdpSocket::bind(loopback(0)).await.unwrap();
 
@@ -341,6 +341,34 @@ async fn mini_server_honors_change_request_with_an_alternate_socket() {
         .attributes
         .iter()
         .any(|attribute| matches!(attribute, StunAttribute::ChangedAddress(address) if *address == alternate_address)));
+}
+
+#[tokio::test]
+async fn mini_server_prefers_same_ip_alternate_for_port_only_change_request() {
+    let server = StunMiniServer::bind(loopback(0)).await.unwrap();
+    let different_ip_socket = UdpSocket::bind(loopback2(0)).await.unwrap();
+    server.add_socket(different_ip_socket).unwrap();
+    let same_ip_socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let same_ip_address = server.add_socket(same_ip_socket).unwrap();
+    let socket = UdpSocket::bind(loopback(0)).await.unwrap();
+
+    let request = StunMessage::new_legacy(StunMessageType::BindingRequest).with_attribute(
+        StunAttribute::ChangeRequest(ChangeRequest::new(false, true)),
+    );
+    socket
+        .send_to(&request.encode().unwrap(), server.local_addr().unwrap())
+        .await
+        .unwrap();
+
+    let mut buffer = [0_u8; 2048];
+    let (len, peer) = socket.recv_from(&mut buffer).await.unwrap();
+    let response = StunMessage::decode(&buffer[..len]).unwrap();
+
+    assert_eq!(peer, same_ip_address);
+    assert!(response
+        .attributes
+        .iter()
+        .any(|attribute| matches!(attribute, StunAttribute::SourceAddress(address) if *address == same_ip_address)));
 }
 
 #[tokio::test]

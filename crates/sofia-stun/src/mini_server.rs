@@ -355,36 +355,20 @@ fn select_response_socket(
         .sockets
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut changed_ip_fallback = None;
-    let mut changed_port_fallback = None;
-    let mut any_other = None;
 
     for candidate in sockets.iter() {
         if candidate.local_addr == current.local_addr {
             continue;
         }
-        any_other.get_or_insert(candidate);
         let ip_differs = candidate.local_addr.ip() != current.local_addr.ip();
         let port_differs = candidate.local_addr.port() != current.local_addr.port();
-        if ip_differs {
-            changed_ip_fallback.get_or_insert(candidate);
-        }
-        if port_differs {
-            changed_port_fallback.get_or_insert(candidate);
-        }
-        if (!change_request.change_ip() || ip_differs)
-            && (!change_request.change_port() || port_differs)
+        if ip_differs == change_request.change_ip() && port_differs == change_request.change_port()
         {
             return candidate.clone();
         }
     }
 
-    let fallback = if change_request.change_ip() {
-        changed_ip_fallback.or(changed_port_fallback).or(any_other)
-    } else {
-        changed_port_fallback.or(any_other)
-    };
-    fallback.map_or_else(|| current.clone(), |socket| (*socket).clone())
+    current.clone()
 }
 
 fn unknown_comprehension_required(request: &StunMessage) -> Vec<u16> {
