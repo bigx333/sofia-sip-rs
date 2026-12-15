@@ -420,6 +420,61 @@ fn primary_ipv4() -> Option<Ipv4Addr> {
     }
 }
 
+fn assemble_local_infos(
+    ipv4_locals: Vec<Ipv4Addr>,
+    ipv6_interfaces: Vec<LocalInfo>,
+    primary_ipv4: Option<Ipv4Addr>,
+    include_ipv6_loopback: bool,
+) -> Result<Vec<LocalInfo>> {
+    let mut infos = Vec::new();
+    let mut seen = HashSet::new();
+
+    for ipv4 in ipv4_locals {
+        if seen.insert(IpAddr::V4(ipv4)) {
+            infos.push(LocalInfo::new(IpAddr::V4(ipv4)));
+        }
+    }
+
+    for info in ipv6_interfaces {
+        // IPv6 link-local addresses need not be unique across interfaces.
+        // Keep every enumerated interface/index pair even when their address
+        // bytes are identical; the address alone is not a complete interface
+        // identity.  `seen` is still populated so loopback fallback logic can
+        // tell whether an address was enumerated.
+        seen.insert(info.address);
+        infos.push(info);
+    }
+
+    if let Some(primary) = primary_ipv4 {
+        let ip = IpAddr::V4(primary);
+        if seen.insert(ip) {
+            infos.push(LocalInfo::new(ip));
+        }
+    }
+
+    // IPv4 loopback exists on every supported host, so use it as a fallback
+    // when platform enumeration is unavailable or incomplete.
+    let ipv4_loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    if seen.insert(ipv4_loopback) {
+        infos.push(LocalInfo::new(ipv4_loopback));
+    }
+    let ipv6_loopback = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    if include_ipv6_loopback && seen.insert(ipv6_loopback) {
+        infos.push(LocalInfo::new(ipv6_loopback));
+    }
+
+    if infos.is_empty() {
+        return Err(SuError::LocalInfo(
+            "no local interface addresses were found".to_owned(),
+        ));
+    }
+
+    // Upstream orders broader scopes first (global, site, link, host) while
+    // preserving enumeration order inside each scope.
+    infos.sort_by_key(|info| std::cmp::Reverse(info.scope.bits()));
+    Ok(infos)
+}
+
 /// Enumerates local interface addresses without unsafe code or native
 /// dependencies.
 ///
@@ -435,57 +490,18 @@ fn primary_ipv4() -> Option<Ipv4Addr> {
 /// determined at all.  Individual platform enumeration failures are
 /// otherwise tolerated and answered with loopback/route-derived fallbacks.
 pub fn local_interfaces() -> Result<Vec<LocalInfo>> {
-    let mut infos = Vec::new();
-    let mut seen = HashSet::new();
-
-    for ipv4 in parse_linux_ipv4_locals() {
-        if seen.insert(IpAddr::V4(ipv4)) {
-            infos.push(LocalInfo::new(IpAddr::V4(ipv4)));
-        }
-    }
-
     let ipv6_interfaces = parse_linux_ipv6_interfaces();
     let linux_ipv6_known = std::path::Path::new("/proc/net/if_inet6").exists();
     let ipv6_loopback_enumerated = ipv6_interfaces
         .iter()
         .any(|info| info.address == IpAddr::V6(Ipv6Addr::LOCALHOST));
-    for info in ipv6_interfaces {
-        if seen.insert(info.address) {
-            infos.push(info);
-        }
-    }
 
-    if let Some(primary) = primary_ipv4() {
-        let ip = IpAddr::V4(primary);
-        if seen.insert(ip) {
-            infos.push(LocalInfo::new(ip));
-        }
-    }
-
-    // IPv4 loopback exists on every supported host, so use it as a fallback
-    // when platform enumeration is unavailable or incomplete.  Do not
-    // fabricate IPv6 loopback on hosts where the kernel clearly has no
-    // IPv6 interfaces; add it only when it was enumerated or when this is a
-    // non-Linux platform without a `/proc` capability signal.
-    let ipv4_loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    if seen.insert(ipv4_loopback) {
-        infos.push(LocalInfo::new(ipv4_loopback));
-    }
-    let ipv6_loopback = IpAddr::V6(Ipv6Addr::LOCALHOST);
-    if (ipv6_loopback_enumerated || !linux_ipv6_known) && seen.insert(ipv6_loopback) {
-        infos.push(LocalInfo::new(ipv6_loopback));
-    }
-
-    if infos.is_empty() {
-        return Err(SuError::LocalInfo(
-            "no local interface addresses were found".to_owned(),
-        ));
-    }
-
-    // Upstream orders broader scopes first (global, site, link, host) while
-    // preserving enumeration order inside each scope.
-    infos.sort_by_key(|info| std::cmp::Reverse(info.scope.bits()));
-    Ok(infos)
+    assemble_local_infos(
+        parse_linux_ipv4_locals(),
+        ipv6_interfaces,
+        primary_ipv4(),
+        ipv6_loopback_enumerated || !linux_ipv6_known,
+    )
 }
 
 /// Returns the preferred route-selected local IPv4 address, if one can be
@@ -565,5 +581,26 @@ Local:
         );
         assert_eq!(infos[1].interface_index, Some(2));
         assert_eq!(infos[1].interface_name.as_deref(), Some("ens5"));
+    }
+
+    #[test]
+    fn duplicate_ipv6_addresses_on_distinct_interfaces_are_not_deduplicated() {
+        let address = IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1));
+        let mut first = LocalInfo::new(address);
+        first.interface_index = Some(2);
+        first.interface_name = Some("ens5".to_owned());
+        let mut second = LocalInfo::new(address);
+        second.interface_index = Some(3);
+        second.interface_name = Some("ens6".to_owned());
+
+        let infos = assemble_local_infos(Vec::new(), vec![first, second], None, false).unwrap();
+        let matching: Vec<&LocalInfo> = infos
+            .iter()
+            .filter(|info| info.address == address)
+            .collect();
+
+        assert_eq!(matching.len(), 2);
+        assert!(matching.iter().any(|info| info.interface_index == Some(2)));
+        assert!(matching.iter().any(|info| info.interface_index == Some(3)));
     }
 }
