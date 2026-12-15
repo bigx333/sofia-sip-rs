@@ -6,3 +6,20 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+
+[features]
+default = ["ipv6", "tls", "stun", "http", "nth", "ws", "wss"]
+ipv6 = []
+tls = []
+dtls = []
+sctp = []
+tls_sctp = []
+sigcomp = []
+stun = []
+turn = []
+upnp = []
+smime = []
+nth = []
+http = []
+ws = []
+wss = []
