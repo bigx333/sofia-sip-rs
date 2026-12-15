@@ -316,3 +316,12 @@ fn builders_and_header_mutation_work() {
     let response = SipMessage::response(200, None);
     assert_eq!(text(response.start_line.encode()), "SIP/2.0 200 OK");
 }
+
+#[test]
+fn eof_header_tolerance_does_not_create_a_body() {
+    for ending in ["", "\r\n"] {
+        let wire = format!("INVITE sip:bob@example.com SIP/2.0\r\nVia: SIP/2.0/UDP host{ending}");
+        let msg = SipMessage::parse(wire).unwrap();
+        assert!(msg.body.is_empty(), "ending {ending:?}: {:?}", msg.body);
+    }
+}

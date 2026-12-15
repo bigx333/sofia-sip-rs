@@ -106,7 +106,15 @@ fn parse_raw_with_sofia_tolerances(
             // corpus while keeping normal framing strict when a separator is
             // present but the declared body is truncated.
             let mut terminated = normalized;
-            terminated.extend_from_slice(b"\r\n\r\n");
+            if terminated.ends_with(b"\r") || terminated.ends_with(b"\n") {
+                // The final header line is already terminated; add only the
+                // empty line that ends the header section. Adding two line
+                // breaks here would leave the second one in close-delimited
+                // framing and invent a two-byte body.
+                terminated.extend_from_slice(b"\r\n");
+            } else {
+                terminated.extend_from_slice(b"\r\n\r\n");
+            }
             RawMessage::parse_sip(&terminated)
         }
         result => result,
