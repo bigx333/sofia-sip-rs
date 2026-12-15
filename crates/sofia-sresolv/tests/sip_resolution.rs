@@ -877,3 +877,16 @@ async fn lookup_stage_flags_skip_naptr_or_srv_queries() {
         .unwrap();
     assert_eq!(results[0].source, SipResolutionSource::Address);
 }
+
+#[tokio::test]
+async fn numeric_explicit_tls_without_port_uses_tls_default_port() {
+    let (server, resolver) = sip_resolver(DnsZone::new()).await;
+    let results = resolver
+        .resolve_uri("sip:192.0.2.44;transport=tls")
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].transport, SipTransport::Tls);
+    assert_eq!(results[0].address.port(), 5061);
+    assert_eq!(server.query_count(), 0);
+}

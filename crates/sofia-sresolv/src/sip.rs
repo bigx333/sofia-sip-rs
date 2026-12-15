@@ -448,7 +448,10 @@ impl SresSipResolver {
 
         if let Some(address) = parse_ip_literal(&target.host) {
             debug!(host = %target.host, "using numeric SIP target without DNS");
-            let port = target.port.unwrap_or_else(|| target.scheme.default_port());
+            let port = target
+                .port
+                .or_else(|| effective_transport(target).map(SipTransport::default_port))
+                .unwrap_or_else(|| target.scheme.default_port());
             let transports = direct_transports(target, options);
             if transports.is_empty() {
                 return Err(SresError::NoTransport(target.host.clone()));
