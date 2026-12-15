@@ -425,6 +425,17 @@ impl StunClient {
         }
     }
 
+    fn integrity_protected_response(message: &StunMessage) -> StunMessage {
+        let Some(integrity_index) = message.attributes.iter().position(|attribute| {
+            matches!(attribute, StunAttribute::MessageIntegrity(_))
+        }) else {
+            return message.clone();
+        };
+        let mut protected = message.clone();
+        protected.attributes.truncate(integrity_index);
+        protected
+    }
+
     fn validate_incoming(
         packet: &Bytes,
         message: &StunMessage,
@@ -468,7 +479,7 @@ impl StunClient {
                 let credentials = self.credentials();
                 Self::validate_incoming(&packet, &response, credentials.as_ref())?;
                 debug!(%server, %peer, attempt, "received matching STUN response");
-                return Ok((response, peer));
+                return Ok((Self::integrity_protected_response(&response), peer));
             }
 
             timeout = timeout.saturating_mul(2).min(retransmission.max_timeout);
@@ -770,6 +781,7 @@ impl StunClient {
             if let Some((response, packet, _peer)) = received {
                 let credentials = self.credentials();
                 Self::validate_incoming(&packet, &response, credentials.as_ref())?;
+                let response = Self::integrity_protected_response(&response);
                 if let Some(error) = Self::error_response_error(&response) {
                     return Err(error);
                 }

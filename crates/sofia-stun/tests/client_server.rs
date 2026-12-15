@@ -120,6 +120,58 @@ async fn authenticated_binding_request_and_response_round_trip() {
 }
 
 #[tokio::test]
+async fn client_ignores_unauthenticated_attributes_after_message_integrity() {
+    const USERNAME: &[u8] = b"test-user";
+    const PASSWORD: &[u8] = b"secret";
+
+    let socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let server_address = socket.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let mut buffer = [0_u8; 2048];
+        let (len, peer) = socket.recv_from(&mut buffer).await.unwrap();
+        let request_packet = &buffer[..len];
+        verify_message_integrity(request_packet, PASSWORD).unwrap();
+        let request = StunMessage::decode(request_packet).unwrap();
+
+        let correct_address = peer;
+        let attacker_address = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 77)), 9999);
+        let response = StunMessage::with_transaction_id(
+            StunMessageType::BindingResponse,
+            request.transaction_id,
+        )
+        .with_attribute(StunAttribute::MappedAddress(correct_address))
+        .encode_authenticated(PASSWORD, false)
+        .unwrap();
+        let mut packet = response.to_vec();
+        let body_len = u16::from_be_bytes([packet[2], packet[3]]) + 12;
+        packet[2..4].copy_from_slice(&body_len.to_be_bytes());
+        packet.extend_from_slice(&0x0001_u16.to_be_bytes());
+        packet.extend_from_slice(&8_u16.to_be_bytes());
+        packet.push(0);
+        packet.push(1);
+        packet.extend_from_slice(&attacker_address.port().to_be_bytes());
+        if let IpAddr::V4(address) = attacker_address.ip() {
+            packet.extend_from_slice(&address.octets());
+        }
+        verify_message_integrity(&packet, PASSWORD).unwrap();
+        socket.send_to(&packet, peer).await.unwrap();
+    });
+
+    let client = StunClient::bind_with_config(loopback(0), fast_config())
+        .await
+        .unwrap();
+    client.set_credentials(StunCredentials::new(
+        Bytes::from_static(USERNAME),
+        Bytes::from_static(PASSWORD),
+    ));
+
+    let discovery = client.binding_request(server_address).await.unwrap();
+
+    assert_eq!(discovery.mapped_address, Some(client.local_addr().unwrap()));
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
 async fn client_retransmits_until_the_mini_server_answers() {
     let (client, server) = client_and_server(
         fast_config(),
