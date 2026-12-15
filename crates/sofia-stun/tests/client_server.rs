@@ -353,7 +353,7 @@ async fn mini_server_drops_requests_with_invalid_fingerprints() {
 #[tokio::test]
 async fn mini_server_advertises_changed_address_when_an_alternate_socket_exists() {
     let server = StunMiniServer::bind(loopback(0)).await.unwrap();
-    let alternate_socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let alternate_socket = UdpSocket::bind(loopback2(0)).await.unwrap();
     let alternate_address = server.add_socket(alternate_socket).unwrap();
     let mut client_config = fast_config();
     client_config.wire_format = StunWireFormat::Rfc3489;
@@ -368,6 +368,26 @@ async fn mini_server_advertises_changed_address_when_an_alternate_socket_exists(
         .unwrap();
 
     assert_eq!(discovery.changed_address, Some(alternate_address));
+}
+
+#[tokio::test]
+async fn mini_server_omits_changed_address_without_a_both_changed_socket() {
+    let server = StunMiniServer::bind(loopback(0)).await.unwrap();
+    let same_ip_socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    server.add_socket(same_ip_socket).unwrap();
+    let mut client_config = fast_config();
+    client_config.wire_format = StunWireFormat::Rfc3489;
+    client_config.fingerprint = false;
+    let client = StunClient::bind_with_config(loopback(0), client_config)
+        .await
+        .unwrap();
+
+    let discovery = client
+        .binding_request(server.local_addr().unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(discovery.changed_address, None);
 }
 
 #[tokio::test]

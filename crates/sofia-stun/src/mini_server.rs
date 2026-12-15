@@ -308,7 +308,7 @@ async fn handle_datagram(
     }
     if !request.is_rfc5389() {
         response.push_attribute(StunAttribute::SourceAddress(response_socket.local_addr));
-        if let Some(changed_socket) = first_alternate_socket(inner, mini_socket) {
+        if let Some(changed_socket) = changed_address_socket(inner, mini_socket) {
             response.push_attribute(StunAttribute::ChangedAddress(changed_socket.local_addr));
         }
     }
@@ -329,7 +329,7 @@ async fn handle_datagram(
     .await
 }
 
-fn first_alternate_socket(
+fn changed_address_socket(
     inner: &MiniServerInner,
     current: &Arc<MiniSocket>,
 ) -> Option<Arc<MiniSocket>> {
@@ -338,7 +338,10 @@ fn first_alternate_socket(
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
-        .find(|candidate| candidate.local_addr != current.local_addr)
+        .find(|candidate| {
+            candidate.local_addr.ip() != current.local_addr.ip()
+                && candidate.local_addr.port() != current.local_addr.port()
+        })
         .map(|candidate| (*candidate).clone())
 }
 
