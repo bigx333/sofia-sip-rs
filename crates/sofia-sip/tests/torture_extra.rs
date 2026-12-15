@@ -415,6 +415,22 @@ fn identity_header_extracts_rfc8224_fields_and_encodes_canonically() {
     edited.alg = None;
     assert_eq!(edited.encode(), b"abc;ppt=shaken;x=1");
 
+    let without_ppt =
+        Identity::parse(b"abc;info=<https://example.com/cert.pem>;alg=ES256;x=1").unwrap();
+    assert_eq!(without_ppt.params, vec![b"x=1".to_vec()]);
+    assert_eq!(
+        without_ppt.encode(),
+        b"abc;info=<https://example.com/cert.pem>;alg=ES256;x=1"
+    );
+
+    let malformed_before_ppt =
+        Identity::parse(br#"abc;info="https://example.com/cert.pem";ppt=shaken"#).unwrap();
+    assert_eq!(malformed_before_ppt.info, None);
+    assert_eq!(
+        malformed_before_ppt.encode(),
+        br#"abc;ppt=shaken;info="https://example.com/cert.pem""#
+    );
+
     let malformed_info =
         Identity::parse(br#"abc;ppt=shaken;info="https://example.com/cert.pem";x=1"#).unwrap();
     assert_eq!(malformed_info.info, None);

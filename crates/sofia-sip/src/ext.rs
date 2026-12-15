@@ -965,10 +965,10 @@ pub struct Identity {
     pub alg: Option<Vec<u8>>,
     /// `ppt` parameter value.
     pub ppt: Option<Vec<u8>>,
-    /// Extension parameters after `ppt`. Successfully extracted `info`,
-    /// `alg`, and `ppt` occurrences are represented only by their typed
-    /// fields; malformed typed-looking parameters remain here so liberal
-    /// input can be re-encoded without silent loss.
+    /// Extension parameters. Successfully extracted `info`, `alg`, and `ppt`
+    /// occurrences are represented only by their typed fields; malformed
+    /// typed-looking parameters remain here so liberal input can be
+    /// re-encoded without silent loss.
     pub params: Vec<MsgParam>,
 }
 
@@ -1068,26 +1068,27 @@ impl Identity {
             }
         }
 
-        let mut params = Vec::new();
-        if let Some(ppt_segment) = ppt_segment {
-            // Identity is a liberal extraction layer rather than a validated
-            // generic-param list: certificate URLs contain angle brackets and
-            // URI bytes outside upstream's parameter-value character class.
-            // Normalize whitespace without rejecting those wire parameters.
-            params = segments[ppt_segment + 1..]
-                .iter()
-                .enumerate()
-                .filter_map(|(offset, &(start, end))| {
-                    let index = ppt_segment + 1 + offset;
-                    if Some(index) == info_segment || Some(index) == alg_segment {
-                        None
-                    } else {
-                        let param = normalize_identity_param(&input[start..end]);
-                        (!param.is_empty()).then_some(param)
-                    }
-                })
-                .collect();
-        }
+        // Identity is a liberal extraction layer rather than a validated
+        // generic-param list: certificate URLs contain angle brackets and URI
+        // bytes outside upstream's parameter-value character class. Normalize
+        // whitespace without rejecting those wire parameters. RFC 8224 does
+        // not require `ppt`, so extensions are retained wherever they appear.
+        let params = segments[1..]
+            .iter()
+            .enumerate()
+            .filter_map(|(offset, &(start, end))| {
+                let index = offset + 1;
+                if Some(index) == info_segment
+                    || Some(index) == alg_segment
+                    || Some(index) == ppt_segment
+                {
+                    None
+                } else {
+                    let param = normalize_identity_param(&input[start..end]);
+                    (!param.is_empty()).then_some(param)
+                }
+            })
+            .collect();
 
         Ok(Self {
             value: input.to_vec(),
