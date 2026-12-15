@@ -1423,6 +1423,26 @@ fn soa_media_uses_rtp(media: &SdpMedia) -> bool {
     sdp_media_uses_rtp(media) || media.proto == sofia_sdp::SdpProto::ExtendedRtp
 }
 
+fn effective_proto_name(media: &SdpMedia) -> &str {
+    if !media.proto_name.is_empty() {
+        return media.proto_name.as_str();
+    }
+    match media.proto {
+        sofia_sdp::SdpProto::Tcp => "tcp",
+        sofia_sdp::SdpProto::Udp => "udp",
+        sofia_sdp::SdpProto::Rtp => "RTP/AVP",
+        sofia_sdp::SdpProto::Srtp => "RTP/SAVP",
+        sofia_sdp::SdpProto::Udptl => "udptl",
+        sofia_sdp::SdpProto::Msrp => "TCP/MSRP",
+        sofia_sdp::SdpProto::Msrps => "TCP/TLS/MSRP",
+        sofia_sdp::SdpProto::ExtendedSrtp => "RTP/SAVPF",
+        sofia_sdp::SdpProto::ExtendedRtp => "RTP/AVPF",
+        sofia_sdp::SdpProto::Tls => "tls",
+        sofia_sdp::SdpProto::Any => "*",
+        sofia_sdp::SdpProto::Unknown => "",
+    }
+}
+
 fn soa_media_match_with(a: &SdpMedia, b: &SdpMedia) -> bool {
     if !sdp_media_match_with(a, b) {
         return false;
@@ -1430,7 +1450,7 @@ fn soa_media_match_with(a: &SdpMedia, b: &SdpMedia) -> bool {
     if a.proto == sofia_sdp::SdpProto::Any || b.proto == sofia_sdp::SdpProto::Any {
         return true;
     }
-    a.proto_name.eq_ignore_ascii_case(&b.proto_name)
+    effective_proto_name(a).eq_ignore_ascii_case(effective_proto_name(b))
 }
 
 fn media_has_matching_codec(config: &SoaConfig, query: &SdpMedia, candidate: &SdpMedia) -> bool {

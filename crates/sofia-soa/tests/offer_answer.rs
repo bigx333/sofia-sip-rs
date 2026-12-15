@@ -673,6 +673,31 @@ fn rtp_mismatch_policy_can_accept_media_without_common_codecs() {
 }
 
 #[test]
+fn structured_media_with_default_proto_name_matches_standard_rtp() {
+    let mut template = sofia_sdp::parse_sdp(
+        "v=0\r\n\
+         o=b 1 1 IN IP4 127.0.0.3\r\n\
+         s=-\r\n\
+         c=IN IP4 127.0.0.3\r\n\
+         t=0 0\r\n\
+         m=audio 5004 RTP/AVP 0\r\n",
+        sofia_sdp::SdpParseFlags::STRICT,
+    )
+    .unwrap();
+    template.media[0].proto_name.clear();
+
+    let mut a = endpoint("127.0.0.2", "m=audio 5008 RTP/AVP 0\r\n");
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0\r\n");
+    b.set_user_sdp(&template).unwrap();
+    complete_roundtrip(&mut a, &mut b);
+    assert!(!b.local_sdp().unwrap().media[0].rejected);
+    assert_eq!(
+        b.local_sdp().unwrap().media[0].proto,
+        sofia_sdp::SdpProto::Rtp
+    );
+}
+
+#[test]
 fn avpf_media_without_common_codecs_is_rejected() {
     let mut a = endpoint("127.0.0.2", "m=audio 5008 RTP/AVPF 0\r\n");
     let mut b = endpoint(
