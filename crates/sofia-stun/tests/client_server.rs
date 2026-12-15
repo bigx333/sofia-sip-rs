@@ -1,0 +1,383 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
+
+use bytes::Bytes;
+use sofia_stun::{
+    long_term_key, verify_fingerprint, verify_message_integrity, BindingRequestOptions,
+    ChangeRequest, LifetimeOptions, NatType, RetransmissionConfig, StunAttribute, StunClient,
+    StunClientConfig, StunCredentials, StunError, StunMessage, StunMessageType, StunMiniServer,
+    StunMiniServerConfig, StunWireFormat,
+};
+use tokio::net::UdpSocket;
+use tokio::time;
+
+fn loopback(port: u16) -> SocketAddr {
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+}
+
+fn fast_config() -> StunClientConfig {
+    StunClientConfig {
+        retransmission: RetransmissionConfig {
+            initial_timeout: Duration::from_millis(20),
+            max_timeout: Duration::from_millis(40),
+            max_retries: 2,
+        },
+        wire_format: StunWireFormat::Rfc5389,
+        fingerprint: true,
+    }
+}
+
+async fn client_and_server(
+    client_config: StunClientConfig,
+    server_config: StunMiniServerConfig,
+) -> (StunClient, StunMiniServer) {
+    let server = StunMiniServer::bind_with_config(loopback(0), server_config)
+        .await
+        .unwrap();
+    let client = StunClient::bind_with_config(loopback(0), client_config)
+        .await
+        .unwrap();
+    (client, server)
+}
+
+#[tokio::test]
+async fn modern_binding_request_round_trips_over_loopback() {
+    let (client, server) = client_and_server(
+        fast_config(),
+        StunMiniServerConfig {
+            software: Some("sofia-stun-test".to_owned()),
+            ..StunMiniServerConfig::default()
+        },
+    )
+    .await;
+    let server_address = server.local_addr().unwrap();
+    let client_address = client.local_addr().unwrap();
+
+    let discovery = client.binding_request(server_address).await.unwrap();
+
+    assert_eq!(discovery.mapped_address, Some(client_address));
+    assert_eq!(discovery.source_address, Some(server_address));
+    assert_eq!(server.requests_received(), 1);
+    assert_eq!(server.responses_sent(), 1);
+}
+
+#[tokio::test]
+async fn legacy_rfc3489_binding_request_round_trips_over_loopback() {
+    let mut config = fast_config();
+    config.wire_format = StunWireFormat::Rfc3489;
+    config.fingerprint = false;
+    let (client, server) = client_and_server(config, StunMiniServerConfig::default()).await;
+    let server_address = server.local_addr().unwrap();
+    let client_address = client.local_addr().unwrap();
+
+    let discovery = client.binding_request(server_address).await.unwrap();
+
+    assert_eq!(discovery.mapped_address, Some(client_address));
+    assert_eq!(discovery.source_address, Some(server_address));
+}
+
+#[tokio::test]
+async fn authenticated_binding_request_and_response_round_trip() {
+    const USERNAME: &[u8] = b"test-user";
+    const PASSWORD: &[u8] = b"long-term-secret";
+    const REALM: &[u8] = b"example.org";
+
+    let socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let server_address = socket.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let mut buffer = [0_u8; 2048];
+        let (len, peer) = socket.recv_from(&mut buffer).await.unwrap();
+        let packet = &buffer[..len];
+        verify_fingerprint(packet).unwrap();
+        verify_message_integrity(packet, &long_term_key(USERNAME, REALM, PASSWORD)).unwrap();
+        let request = StunMessage::decode(packet).unwrap();
+        assert_eq!(request.message_type, StunMessageType::BindingRequest);
+        assert!(request
+            .attributes
+            .iter()
+            .any(|attribute| matches!(attribute, StunAttribute::Username(username) if username.as_ref() == USERNAME)));
+
+        let response = StunMessage::with_transaction_id(
+            StunMessageType::BindingResponse,
+            request.transaction_id,
+        )
+        .with_attribute(StunAttribute::MappedAddress(peer))
+        .with_attribute(StunAttribute::XorMappedAddress(peer))
+        .encode_authenticated(&long_term_key(USERNAME, REALM, PASSWORD), true)
+        .unwrap();
+        socket.send_to(&response, peer).await.unwrap();
+    });
+
+    let client = StunClient::bind_with_config(loopback(0), fast_config())
+        .await
+        .unwrap();
+    client.set_credentials(StunCredentials::long_term(USERNAME, REALM, PASSWORD));
+
+    let discovery = client.binding_request(server_address).await.unwrap();
+
+    assert_eq!(discovery.mapped_address, Some(client.local_addr().unwrap()));
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn client_retransmits_until_the_mini_server_answers() {
+    let (client, server) = client_and_server(
+        fast_config(),
+        StunMiniServerConfig {
+            initial_dropped_requests: 1,
+            ..StunMiniServerConfig::default()
+        },
+    )
+    .await;
+
+    let discovery = client
+        .binding_request(server.local_addr().unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(discovery.mapped_address, Some(client.local_addr().unwrap()));
+    assert_eq!(server.requests_received(), 2);
+    assert_eq!(server.responses_sent(), 1);
+}
+
+#[tokio::test]
+async fn client_reports_timeout_after_configured_retransmissions() {
+    let mut config = fast_config();
+    config.retransmission = RetransmissionConfig {
+        initial_timeout: Duration::from_millis(10),
+        max_timeout: Duration::from_millis(10),
+        max_retries: 1,
+    };
+    let (client, server) = client_and_server(
+        config,
+        StunMiniServerConfig {
+            initial_dropped_requests: 99,
+            ..StunMiniServerConfig::default()
+        },
+    )
+    .await;
+
+    let error = client
+        .binding_request(server.local_addr().unwrap())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, StunError::Timeout { attempts: 2 }));
+    time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(server.requests_received(), 2);
+    assert_eq!(server.responses_sent(), 0);
+}
+
+#[tokio::test]
+async fn mini_server_rejects_response_address_like_upstream_by_default() {
+    let (client, server) = client_and_server(fast_config(), StunMiniServerConfig::default()).await;
+    let client_address = client.local_addr().unwrap();
+
+    let error = client
+        .binding_request_with_options(
+            server.local_addr().unwrap(),
+            BindingRequestOptions {
+                change_request: None,
+                response_address: Some(client_address),
+            },
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, StunError::ErrorResponse { code: 600, .. }));
+}
+
+#[tokio::test]
+async fn mini_server_reports_unknown_comprehension_required_attributes() {
+    let server = StunMiniServer::bind(loopback(0)).await.unwrap();
+    let socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let request = StunMessage::binding_request().with_attribute(StunAttribute::Unknown {
+        attribute_type: 0x7777,
+        value: Bytes::from_static(b"test"),
+    });
+    socket
+        .send_to(&request.encode().unwrap(), server.local_addr().unwrap())
+        .await
+        .unwrap();
+
+    let mut buffer = [0_u8; 2048];
+    let (len, _peer) = socket.recv_from(&mut buffer).await.unwrap();
+    let packet = &buffer[..len];
+    let response = StunMessage::decode(packet).unwrap();
+
+    assert_eq!(response.message_type, StunMessageType::BindingErrorResponse);
+    assert_eq!(response.transaction_id, request.transaction_id);
+    assert_eq!(response.error_code().unwrap().code, 420);
+    assert!(response.attributes.iter().any(|attribute| matches!(
+        attribute,
+        StunAttribute::UnknownAttributes(types) if types == &[0x7777]
+    )));
+    verify_fingerprint(packet).unwrap();
+}
+
+#[tokio::test]
+async fn mini_server_drops_requests_with_invalid_fingerprints() {
+    let server = StunMiniServer::bind(loopback(0)).await.unwrap();
+    let socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let mut packet = StunMessage::binding_request()
+        .encode_with_fingerprint()
+        .unwrap()
+        .to_vec();
+    let last = packet.len() - 1;
+    packet[last] ^= 1;
+
+    socket
+        .send_to(&packet, server.local_addr().unwrap())
+        .await
+        .unwrap();
+    time::sleep(Duration::from_millis(30)).await;
+
+    assert_eq!(server.requests_received(), 0);
+    assert_eq!(server.responses_sent(), 0);
+}
+
+#[tokio::test]
+async fn mini_server_advertises_changed_address_when_an_alternate_socket_exists() {
+    let server = StunMiniServer::bind(loopback(0)).await.unwrap();
+    let alternate_socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let alternate_address = server.add_socket(alternate_socket).unwrap();
+    let client = StunClient::bind_with_config(loopback(0), fast_config())
+        .await
+        .unwrap();
+
+    let discovery = client
+        .binding_request(server.local_addr().unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(discovery.changed_address, Some(alternate_address));
+}
+
+#[tokio::test]
+async fn mini_server_honors_change_request_with_an_alternate_socket() {
+    let server = StunMiniServer::bind(loopback(0)).await.unwrap();
+    let alternate_socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let alternate_address = server.add_socket(alternate_socket).unwrap();
+    let socket = UdpSocket::bind(loopback(0)).await.unwrap();
+
+    let request = StunMessage::binding_request()
+        .with_attribute(StunAttribute::ChangeRequest(ChangeRequest::new(true, true)));
+    socket
+        .send_to(
+            &request.encode_with_fingerprint().unwrap(),
+            server.local_addr().unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let mut buffer = [0_u8; 2048];
+    let (len, peer) = socket.recv_from(&mut buffer).await.unwrap();
+    let response = StunMessage::decode(&buffer[..len]).unwrap();
+
+    assert_eq!(peer, alternate_address);
+    assert_eq!(response.message_type, StunMessageType::BindingResponse);
+    assert!(response
+        .attributes
+        .iter()
+        .any(|attribute| matches!(attribute, StunAttribute::ChangedAddress(address) if *address == alternate_address)));
+}
+
+#[tokio::test]
+async fn nat_discovery_classifies_loopback_as_open_internet() {
+    let server = StunMiniServer::bind(loopback(0)).await.unwrap();
+    let alternate_socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    server.add_socket(alternate_socket).unwrap();
+    let client = StunClient::bind_with_config(loopback(0), fast_config())
+        .await
+        .unwrap();
+
+    let discovery = client
+        .discover_nat_type(server.local_addr().unwrap(), None)
+        .await
+        .unwrap();
+
+    assert_eq!(discovery.nat_type, NatType::OpenInternet);
+}
+
+#[tokio::test]
+async fn lifetime_discovery_uses_response_address_probe_on_loopback() {
+    let (client, server) = client_and_server(
+        fast_config(),
+        StunMiniServerConfig {
+            honor_response_address: true,
+            ..StunMiniServerConfig::default()
+        },
+    )
+    .await;
+
+    let discovery = client
+        .discover_lifetime_with_options(
+            server.local_addr().unwrap(),
+            LifetimeOptions {
+                initial_estimate: Duration::from_millis(30),
+                maximum: Duration::from_millis(50),
+                confidence: Duration::from_millis(25),
+                response_timeout: Duration::from_millis(100),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(discovery.lifetime, Some(Duration::from_millis(30)));
+}
+
+#[tokio::test]
+async fn lifetime_discovery_refreshes_the_original_mapping_between_probes() {
+    let (client, server) = client_and_server(
+        fast_config(),
+        StunMiniServerConfig {
+            honor_response_address: true,
+            ..StunMiniServerConfig::default()
+        },
+    )
+    .await;
+
+    let discovery = client
+        .discover_lifetime_with_options(
+            server.local_addr().unwrap(),
+            LifetimeOptions {
+                initial_estimate: Duration::from_millis(10),
+                maximum: Duration::from_millis(40),
+                confidence: Duration::from_millis(10),
+                response_timeout: Duration::from_millis(100),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(discovery.lifetime.unwrap() >= Duration::from_millis(25));
+    assert_eq!(server.requests_received(), 6);
+    assert_eq!(server.responses_sent(), 6);
+}
+
+#[tokio::test]
+async fn binding_keepalive_repeats_successful_binding_requests() {
+    let (client, server) = client_and_server(fast_config(), StunMiniServerConfig::default()).await;
+    let keepalive =
+        client.start_binding_keepalive(server.local_addr().unwrap(), Duration::from_millis(15));
+
+    time::sleep(Duration::from_millis(90)).await;
+    keepalive.stop();
+
+    assert!(server.requests_received() >= 2);
+    assert!(server.responses_sent() >= 2);
+}
+
+#[tokio::test]
+async fn binding_indications_are_sent_without_being_counted_as_requests() {
+    let (client, server) = client_and_server(fast_config(), StunMiniServerConfig::default()).await;
+
+    client
+        .send_binding_indication(server.local_addr().unwrap())
+        .await
+        .unwrap();
+    time::sleep(Duration::from_millis(30)).await;
+
+    assert_eq!(server.requests_received(), 0);
+    assert_eq!(server.responses_sent(), 0);
+}
