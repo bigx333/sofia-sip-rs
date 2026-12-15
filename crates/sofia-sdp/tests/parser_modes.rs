@@ -261,6 +261,26 @@ fn key_methods_and_materials() {
 }
 
 #[test]
+fn leading_colons_are_part_of_attribute_and_key_values() {
+    let input = "v=0\r\no=user 1 2 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\nk=clear::secret\r\na=foo::bar\r\nm=audio 4000 RTP/AVP 0\r\n";
+    for flags in [SdpParseFlags::empty(), SdpParseFlags::STRICT] {
+        let session = parse_sdp(input, flags).unwrap();
+        assert_eq!(
+            session.key.as_ref().unwrap().material.as_deref(),
+            Some(":secret")
+        );
+        assert_eq!(
+            sdp_attribute_find(&session.attributes, "foo")
+                .unwrap()
+                .value
+                .as_deref(),
+            Some(":bar")
+        );
+        assert_eq!(print_sdp(&session, SdpPrintFlags::empty()).unwrap(), input);
+    }
+}
+
+#[test]
 fn uri_and_unknown_key_methods_are_represented() {
     let input = "v=0\r\no=user 1 2 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\nk=uri:https://example.com/key\r\n";
     let session = parse_sdp(input, SdpParseFlags::STRICT).unwrap();

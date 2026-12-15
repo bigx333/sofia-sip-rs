@@ -1246,10 +1246,15 @@ fn split_attribute(text: &str, strict: bool) -> Option<(&str, Option<&str>)> {
         return None;
     }
     let first_len = first.len_utf8();
-    // The upstream token scanner consumes the first non-token delimiter and
-    // then every consecutive colon. This also canonicalizes a malformed
-    // attribute separator such as "a=foo :value".
-    let value = after[first_len..].trim_start_matches(':');
+    // A colon is the attribute separator, not part of the value; any further
+    // colons are valid byte-string data. In permissive mode, retain the
+    // upstream scanner's canonicalization of malformed separators such as
+    // "a=foo :value".
+    let value = if first == ':' {
+        &after[first_len..]
+    } else {
+        after[first_len..].trim_start_matches(':')
+    };
     if value.is_empty() {
         Some((name, None))
     } else {
@@ -1297,11 +1302,16 @@ fn split_key_method(text: &str) -> Option<(&str, KeyDelimiter, &str)> {
         return Some((method, KeyDelimiter::End, ""));
     }
     if rest.starts_with(':') {
-        let colon_count = rest.bytes().take_while(|byte| *byte == b':').count();
-        return Some((method, KeyDelimiter::Colon, &rest[colon_count..]));
+        // Only the first colon separates the key method from its material;
+        // subsequent colons are valid key data.
+        return Some((method, KeyDelimiter::Colon, &rest[1..]));
     }
     let delimiter_len = rest.chars().next()?.len_utf8();
-    Some((method, KeyDelimiter::Other, &rest[delimiter_len..]))
+    Some((
+        method,
+        KeyDelimiter::Other,
+        rest[delimiter_len..].trim_start_matches(':'),
+    ))
 }
 
 fn split_space_or_tab(text: &str) -> impl Iterator<Item = &str> {
