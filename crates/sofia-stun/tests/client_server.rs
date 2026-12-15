@@ -85,7 +85,8 @@ async fn legacy_rfc3489_binding_request_round_trips_over_loopback() {
 async fn authenticated_binding_request_and_response_round_trip() {
     const USERNAME: &[u8] = b"test-user";
     const PASSWORD: &[u8] = b"long-term-secret";
-    const REALM: &[u8] = b"example.org";
+    const REALM: &str = "example.org";
+    const NONCE: &[u8] = b"server-nonce";
 
     let socket = UdpSocket::bind(loopback(0)).await.unwrap();
     let server_address = socket.local_addr().unwrap();
@@ -94,13 +95,69 @@ async fn authenticated_binding_request_and_response_round_trip() {
         let (len, peer) = socket.recv_from(&mut buffer).await.unwrap();
         let packet = &buffer[..len];
         verify_fingerprint(packet).unwrap();
-        verify_message_integrity(packet, &long_term_key(USERNAME, REALM, PASSWORD)).unwrap();
+        let request = StunMessage::decode(packet).unwrap();
+        assert_eq!(request.message_type, StunMessageType::BindingRequest);
+        assert!(!request.attributes.iter().any(|attribute| matches!(
+            attribute,
+            StunAttribute::Username(_) | StunAttribute::MessageIntegrity(_)
+        )));
+
+        let challenge = StunMessage::with_transaction_id(
+            StunMessageType::BindingErrorResponse,
+            request.transaction_id,
+        )
+        .with_attribute(StunAttribute::ErrorCode(sofia_stun::StunErrorCode::new(
+            401,
+            "Unauthorized",
+        )))
+        .with_attribute(StunAttribute::Realm("example.org".to_owned()))
+        .with_attribute(StunAttribute::Nonce(Bytes::from_static(NONCE)))
+        .encode_with_fingerprint()
+        .unwrap();
+        socket.send_to(&challenge, peer).await.unwrap();
+
+        let (len, peer) = socket.recv_from(&mut buffer).await.unwrap();
+        let packet = &buffer[..len];
+        verify_fingerprint(packet).unwrap();
+        verify_message_integrity(packet, &long_term_key(USERNAME, REALM.as_bytes(), PASSWORD))
+            .unwrap();
         let request = StunMessage::decode(packet).unwrap();
         assert_eq!(request.message_type, StunMessageType::BindingRequest);
         assert!(request
             .attributes
             .iter()
             .any(|attribute| matches!(attribute, StunAttribute::Username(username) if username.as_ref() == USERNAME)));
+        assert!(request.attributes.iter().any(
+            |attribute| matches!(attribute, StunAttribute::Realm(realm) if realm == "example.org")
+        ));
+        assert!(request.attributes.iter().any(
+            |attribute| matches!(attribute, StunAttribute::Nonce(nonce) if nonce.as_ref() == NONCE)
+        ));
+
+        let stale_nonce = StunMessage::with_transaction_id(
+            StunMessageType::BindingErrorResponse,
+            request.transaction_id,
+        )
+        .with_attribute(StunAttribute::ErrorCode(sofia_stun::StunErrorCode::new(
+            438,
+            "Stale Nonce",
+        )))
+        .with_attribute(StunAttribute::Realm(REALM.to_owned()))
+        .with_attribute(StunAttribute::Nonce(Bytes::from_static(b"fresh-nonce")))
+        .encode_authenticated(&long_term_key(USERNAME, REALM.as_bytes(), PASSWORD), true)
+        .unwrap();
+        socket.send_to(&stale_nonce, peer).await.unwrap();
+
+        let (len, peer) = socket.recv_from(&mut buffer).await.unwrap();
+        let packet = &buffer[..len];
+        verify_fingerprint(packet).unwrap();
+        verify_message_integrity(packet, &long_term_key(USERNAME, REALM.as_bytes(), PASSWORD))
+            .unwrap();
+        let request = StunMessage::decode(packet).unwrap();
+        assert!(request
+            .attributes
+            .iter()
+            .any(|attribute| matches!(attribute, StunAttribute::Nonce(nonce) if nonce.as_ref() == b"fresh-nonce")));
 
         let response = StunMessage::with_transaction_id(
             StunMessageType::BindingResponse,
@@ -108,7 +165,7 @@ async fn authenticated_binding_request_and_response_round_trip() {
         )
         .with_attribute(StunAttribute::MappedAddress(peer))
         .with_attribute(StunAttribute::XorMappedAddress(peer))
-        .encode_authenticated(&long_term_key(USERNAME, REALM, PASSWORD), true)
+        .encode_authenticated(&long_term_key(USERNAME, REALM.as_bytes(), PASSWORD), true)
         .unwrap();
         socket.send_to(&response, peer).await.unwrap();
     });
@@ -298,7 +355,10 @@ async fn mini_server_advertises_changed_address_when_an_alternate_socket_exists(
     let server = StunMiniServer::bind(loopback(0)).await.unwrap();
     let alternate_socket = UdpSocket::bind(loopback(0)).await.unwrap();
     let alternate_address = server.add_socket(alternate_socket).unwrap();
-    let client = StunClient::bind_with_config(loopback(0), fast_config())
+    let mut client_config = fast_config();
+    client_config.wire_format = StunWireFormat::Rfc3489;
+    client_config.fingerprint = false;
+    let client = StunClient::bind_with_config(loopback(0), client_config)
         .await
         .unwrap();
 
