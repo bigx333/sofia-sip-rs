@@ -356,8 +356,20 @@ impl SipMessage {
             if compact {
                 // Upstream represents repeated fields as a header chain and
                 // prints the chain as one comma-separated compact field.
+                // RFC 3261 forbids comma-combining the four authentication
+                // header fields because their values already contain commas.
+                // Other repeated fields may be combined when adjacent, as
+                // upstream's chained list representation does.
+                let combine_repeated = !matches!(
+                    header.name.as_str(),
+                    "Authorization"
+                        | "Proxy-Authorization"
+                        | "WWW-Authenticate"
+                        | "Proxy-Authenticate"
+                );
                 let mut end = index + 1;
-                while end < self.headers.len()
+                while combine_repeated
+                    && end < self.headers.len()
                     && self.headers[end].name.eq_ignore_ascii_case(&header.name)
                 {
                     end += 1;

@@ -277,6 +277,23 @@ fn compact_encoding_compacts_known_names() {
         compact.contains("Retry-After:12(soon);duration=5\r\n"),
         "{compact}"
     );
+
+    let wire = concat!(
+        "SIP/2.0 401 Unauthorized\r\n",
+        "WWW-Authenticate: Digest realm=\"one\"\r\n",
+        "WWW-Authenticate: Digest realm=\"two\"\r\n",
+        "Content-Length: 0\r\n",
+        "\r\n",
+    );
+    let msg = SipMessage::parse(wire).unwrap();
+    let compact = text(msg.encode_compact());
+    assert!(
+        compact.contains(
+            "WWW-Authenticate:Digest realm=\"one\"\r\nWWW-Authenticate:Digest realm=\"two\"\r\n"
+        ),
+        "{compact}"
+    );
+    assert!(!compact.contains("one\",Digest"), "{compact}");
 }
 
 #[test]
