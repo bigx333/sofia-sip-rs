@@ -22,7 +22,7 @@ use crate::cache::{CacheLookup, NegativeKind, SresCache};
 use crate::config::SresConfig;
 use crate::domain::{canonicalize_domain, expand_search, reverse_name};
 use crate::error::SresError;
-use crate::wire::{Packet, RData, RecordType, ResourceRecord, ResponseCode};
+use crate::wire::{Packet, RData, RecordType, ResourceRecord, ResponseCode, CLASS_IN};
 
 /// Cloneable asynchronous DNS resolver.
 #[derive(Clone, Debug)]
@@ -324,11 +324,13 @@ impl SresResolver {
                 };
 
                 let packet = match Packet::decode(&response) {
-                    Ok(packet) if packet.header.id == id => packet,
-                    Ok(_) => {
-                        last_error = Some(SresError::decode("response ID mismatch after receive"));
-                        continue;
-                    }
+                    Ok(packet) => match validate_response_packet(&packet, id, name, qtype) {
+                        Ok(()) => packet,
+                        Err(error) => {
+                            last_error = Some(error);
+                            continue;
+                        }
+                    },
                     Err(error) => {
                         last_error = Some(error);
                         continue;
@@ -339,12 +341,14 @@ impl SresResolver {
                     debug!(%server, %name, %qtype, "UDP response truncated; retrying over TCP");
                     match tcp_exchange(server, &query, timeout).await {
                         Ok(tcp_response) => match Packet::decode(&tcp_response) {
-                            Ok(tcp_packet) if tcp_packet.header.id == id => {
-                                return Ok(tcp_packet);
-                            }
-                            Ok(_) => {
-                                last_error = Some(SresError::decode("TCP response ID mismatch"));
-                                continue;
+                            Ok(tcp_packet) => {
+                                match validate_response_packet(&tcp_packet, id, name, qtype) {
+                                    Ok(()) => return Ok(tcp_packet),
+                                    Err(error) => {
+                                        last_error = Some(error);
+                                        continue;
+                                    }
+                                }
                             }
                             Err(error) => {
                                 last_error = Some(error);
@@ -407,6 +411,36 @@ fn target_names(record: &ResourceRecord) -> Vec<&str> {
 /// outside the resolution chain. CNAME, SRV, MX, NAPTR, and PTR targets are
 /// treated as related because those records are exactly the indirections a
 /// resolver must chase.
+
+fn validate_response_packet(
+    packet: &Packet,
+    expected_id: u16,
+    expected_name: &str,
+    expected_qtype: RecordType,
+) -> Result<(), SresError> {
+    if packet.header.id != expected_id {
+        return Err(SresError::decode("response ID mismatch"));
+    }
+    if !packet.header.response {
+        return Err(SresError::decode("DNS packet is not a response"));
+    }
+    if packet.header.opcode != 0 {
+        return Err(SresError::decode("DNS response uses a non-standard opcode"));
+    }
+    let Some(question) = packet.questions.first() else {
+        return Err(SresError::decode("DNS response has no question"));
+    };
+    if question.qtype != expected_qtype
+        || question.qclass != CLASS_IN
+        || !question.name.eq_ignore_ascii_case(expected_name)
+    {
+        return Err(SresError::decode(
+            "DNS response question does not match query",
+        ));
+    }
+    Ok(())
+}
+
 fn cache_response_records(cache: &SresCache, packet: &Packet, query_name: &str) {
     let mut trusted_names = HashSet::new();
     if let Some(query_name) = canonical_cache_name(query_name) {
@@ -616,6 +650,22 @@ mod tests {
             RecordType::Any
         ));
         assert!(!has_record_type(&[], RecordType::Any));
+    }
+
+    #[test]
+    fn response_validation_requires_matching_response_question() {
+        let mut packet = Packet::new_query(7, "example.com.", RecordType::A);
+        packet.header.response = true;
+        assert!(validate_response_packet(&packet, 7, "example.com.", RecordType::A).is_ok());
+        assert!(validate_response_packet(&packet, 8, "example.com.", RecordType::A).is_err());
+        packet.questions[0].name = "other.example.com.".into();
+        assert!(validate_response_packet(&packet, 7, "example.com.", RecordType::A).is_err());
+        packet.questions[0].name = "example.com.".into();
+        packet.questions[0].qtype = RecordType::Aaaa;
+        assert!(validate_response_packet(&packet, 7, "example.com.", RecordType::A).is_err());
+        packet.questions[0].qtype = RecordType::A;
+        packet.header.response = false;
+        assert!(validate_response_packet(&packet, 7, "example.com.", RecordType::A).is_err());
     }
 
     #[test]
