@@ -1101,7 +1101,7 @@ fn configured_address_list_follows_address_family_preference() {
 }
 
 #[test]
-fn changed_configured_local_address_refreshes_origin_and_connection() {
+fn changed_configured_local_address_updates_connection_without_rewriting_origin() {
     let mut a = endpoint("192.0.2.4", "m=audio 5008 RTP/AVP 0 8\r\n");
     let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0 8\r\n");
     complete_roundtrip(&mut a, &mut b);
@@ -1116,10 +1116,15 @@ fn changed_configured_local_address_refreshes_origin_and_connection() {
         "192.0.2.4"
     );
 
+    let first_origin = a.local_sdp().unwrap().origin.clone().unwrap();
     a.update_config(|config| config.local_address = Some("192.0.2.5".to_owned()));
     complete_roundtrip(&mut a, &mut b);
     let local = a.local_sdp().unwrap();
-    assert_eq!(local.origin.as_ref().unwrap().address.address, "192.0.2.5");
+    let origin = local.origin.as_ref().unwrap();
+    assert_eq!(origin.username, first_origin.username);
+    assert_eq!(origin.id, first_origin.id);
+    assert_eq!(origin.address, first_origin.address);
+    assert!(origin.version > first_origin.version);
     assert_eq!(local.connection.as_ref().unwrap().address, "192.0.2.5");
 }
 

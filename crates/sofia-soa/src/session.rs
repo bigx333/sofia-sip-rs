@@ -1012,14 +1012,32 @@ impl SoaSession {
             action,
             OfferAnswerAction::GenerateOffer | OfferAnswerAction::GenerateAnswer
         ) {
+            let mut generated_connection = None;
             if self.local_user_version != user_version {
                 synchronize_session_ice_credentials(&mut local, &user);
-                self.refresh_generated_origin_address(&mut local, &user)?;
+                let user_connection = user
+                    .connection
+                    .as_ref()
+                    .filter(|connection| valid_connection(connection));
+                let needs_session_connection =
+                    local.media.iter().any(|media| media.connections.is_empty());
+                if user_connection.is_none() && needs_session_connection {
+                    let current = local
+                        .connection
+                        .clone()
+                        .or_else(|| local.origin.as_ref().map(|origin| origin.address.clone()));
+                    generated_connection = Some(choose_local_connection(
+                        &self.config,
+                        current.as_ref(),
+                        Some(&local),
+                    )?);
+                }
             }
             update_connection_inheritance(
                 &mut local,
                 &user,
                 self.local_user_version != user_version,
+                generated_connection.as_ref(),
             );
         }
 
@@ -1116,29 +1134,6 @@ impl SoaSession {
             self.local = Some(description);
         }
 
-        Ok(())
-    }
-
-    fn refresh_generated_origin_address(
-        &self,
-        local: &mut SdpSession,
-        user: &SdpSession,
-    ) -> Result<(), SoaError> {
-        let Some(origin) = local.origin.as_ref() else {
-            return Ok(());
-        };
-        let preserve_user_origin = user.origin.as_ref().is_some_and(|user_origin| {
-            valid_connection(&user_origin.address)
-                && sdp_connection_cmp(&user_origin.address, &origin.address) == 0
-        });
-        if preserve_user_origin {
-            return Ok(());
-        }
-
-        let session = local.clone();
-        let current = session.origin.as_ref().map(|origin| origin.address.clone());
-        let chosen = choose_local_connection(&self.config, current.as_ref(), Some(&session))?;
-        local.origin.as_mut().expect("origin checked above").address = chosen;
         Ok(())
     }
 
@@ -1269,7 +1264,12 @@ fn synchronize_session_ice_credentials(local: &mut SdpSession, user: &SdpSession
     local.attributes.extend(credentials);
 }
 
-fn update_connection_inheritance(local: &mut SdpSession, user: &SdpSession, user_changed: bool) {
+fn update_connection_inheritance(
+    local: &mut SdpSession,
+    user: &SdpSession,
+    user_changed: bool,
+    generated_connection: Option<&SdpConnection>,
+) {
     let user_connection = user
         .connection
         .as_ref()
@@ -1290,11 +1290,13 @@ fn update_connection_inheritance(local: &mut SdpSession, user: &SdpSession, user
     }
 
     let chosen = user_connection.cloned().or_else(|| {
-        local
-            .origin
-            .as_ref()
-            .filter(|origin| valid_connection(&origin.address))
-            .map(|origin| origin.address.clone())
+        generated_connection.cloned().or_else(|| {
+            local
+                .origin
+                .as_ref()
+                .filter(|origin| valid_connection(&origin.address))
+                .map(|origin| origin.address.clone())
+        })
     });
     let Some(chosen) = chosen else {
         return;
