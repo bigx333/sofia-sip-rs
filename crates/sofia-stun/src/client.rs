@@ -304,6 +304,12 @@ struct StunClientInner {
     transaction_lock: tokio::sync::Mutex<()>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LifetimeProbeReceiver {
+    Original,
+    Probe,
+}
+
 /// Cloneable asynchronous STUN client over a UDP socket.
 #[derive(Clone, Debug)]
 pub struct StunClient {
@@ -903,17 +909,17 @@ impl StunClient {
                 .await
                 .map_err(|error| StunError::network("sending lifetime probe", error))?;
 
-            let received = tokio::select! {
+            let (receiver, received) = tokio::select! {
                 received = Self::receive_matching(
                     &self.inner.socket,
                     &probe_request.transaction_id,
                     options.response_timeout,
-                ) => received?,
+                ) => (LifetimeProbeReceiver::Original, received?),
                 received = Self::receive_matching(
                     &second_socket,
                     &probe_request.transaction_id,
                     options.response_timeout,
-                ) => received?,
+                ) => (LifetimeProbeReceiver::Probe, received?),
             };
 
             let mut probe_succeeded = false;
@@ -924,7 +930,8 @@ impl StunClient {
                 if let Some(error) = Self::error_response_error(&response) {
                     return Err(error);
                 }
-                probe_succeeded = response.message_type == StunMessageType::BindingResponse;
+                probe_succeeded = receiver == LifetimeProbeReceiver::Original
+                    && response.message_type == StunMessageType::BindingResponse;
             }
 
             if probe_succeeded {

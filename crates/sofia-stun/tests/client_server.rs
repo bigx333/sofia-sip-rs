@@ -566,6 +566,46 @@ async fn lifetime_discovery_surfaces_response_address_rejection() {
 }
 
 #[tokio::test]
+async fn lifetime_discovery_treats_direct_probe_replies_as_expired() {
+    let socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let server_address = socket.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let mut buffer = [0_u8; 2048];
+        loop {
+            let (len, peer) = socket.recv_from(&mut buffer).await.unwrap();
+            let request = StunMessage::decode(&buffer[..len]).unwrap();
+            let response = StunMessage::with_transaction_id(
+                StunMessageType::BindingResponse,
+                request.transaction_id,
+            )
+            .with_attribute(StunAttribute::MappedAddress(peer))
+            .encode()
+            .unwrap();
+            socket.send_to(&response, peer).await.unwrap();
+        }
+    });
+    let client = StunClient::bind_with_config(loopback(0), fast_config())
+        .await
+        .unwrap();
+
+    let discovery = client
+        .discover_lifetime_with_options(
+            server_address,
+            LifetimeOptions {
+                initial_estimate: Duration::from_millis(10),
+                maximum: Duration::from_millis(40),
+                confidence: Duration::from_millis(10),
+                response_timeout: Duration::from_millis(20),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(discovery.lifetime, Some(Duration::ZERO));
+    server_task.abort();
+}
+
+#[tokio::test]
 async fn lifetime_discovery_refreshes_the_original_mapping_between_probes() {
     let (client, server) = client_and_server(
         fast_config(),
