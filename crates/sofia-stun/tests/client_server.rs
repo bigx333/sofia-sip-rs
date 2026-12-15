@@ -23,6 +23,14 @@ fn loopback6(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port)
 }
 
+fn any6(port: u16) -> SocketAddr {
+    SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port)
+}
+
+fn loopback4_mapped6(port: u16) -> SocketAddr {
+    SocketAddr::new(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()), port)
+}
+
 fn fast_config() -> StunClientConfig {
     StunClientConfig {
         retransmission: RetransmissionConfig {
@@ -412,6 +420,48 @@ async fn mini_server_omits_cross_family_changed_addresses() {
         .unwrap();
 
     assert_eq!(discovery.changed_address, None);
+}
+
+#[tokio::test]
+async fn mini_server_advertises_ipv4_changed_address_on_a_dual_stack_listener() {
+    let server = StunMiniServer::bind(any6(0)).await.unwrap();
+    let server_v4_address = loopback(server.local_addr().unwrap().port());
+    let alternate_socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let alternate_address = server.add_socket(alternate_socket).unwrap();
+    let mut client_config = fast_config();
+    client_config.wire_format = StunWireFormat::Rfc3489;
+    client_config.fingerprint = false;
+    let client = StunClient::bind_with_config(loopback(0), client_config)
+        .await
+        .unwrap();
+
+    let discovery = client.binding_request(server_v4_address).await.unwrap();
+
+    assert_eq!(discovery.changed_address, Some(alternate_address));
+}
+
+#[tokio::test]
+async fn mini_server_replies_to_a_mapped_ipv4_peer_from_a_native_ipv4_alternate() {
+    let server = StunMiniServer::bind(loopback4_mapped6(0)).await.unwrap();
+    let server_v4_address = loopback(server.local_addr().unwrap().port());
+    let alternate_socket = UdpSocket::bind(loopback(0)).await.unwrap();
+    let alternate_address = server.add_socket(alternate_socket).unwrap();
+    let socket = UdpSocket::bind(loopback(0)).await.unwrap();
+
+    let request = StunMessage::new_legacy(StunMessageType::BindingRequest).with_attribute(
+        StunAttribute::ChangeRequest(ChangeRequest::new(false, true)),
+    );
+    socket
+        .send_to(&request.encode().unwrap(), server_v4_address)
+        .await
+        .unwrap();
+
+    let mut buffer = [0_u8; 2048];
+    let (len, peer) = socket.recv_from(&mut buffer).await.unwrap();
+    let response = StunMessage::decode(&buffer[..len]).unwrap();
+
+    assert_eq!(peer, alternate_address);
+    assert_eq!(response.message_type, StunMessageType::BindingResponse);
 }
 
 #[tokio::test]

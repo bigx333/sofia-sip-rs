@@ -5,7 +5,7 @@
 //! CHANGE-REQUEST source-port/source-IP variations, while remaining small and
 //! deterministic enough for loopback integration tests.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
@@ -299,7 +299,7 @@ async fn handle_datagram(
 
     let destination = response_address.unwrap_or(peer);
     let change_request = change_request_attribute(&request).unwrap_or_default();
-    let response_socket = select_response_socket(inner, mini_socket, change_request);
+    let response_socket = select_response_socket(inner, mini_socket, change_request, peer);
 
     let mut response =
         StunMessage::with_transaction_id(StunMessageType::BindingResponse, request.transaction_id);
@@ -309,7 +309,7 @@ async fn handle_datagram(
     }
     if !request.is_rfc5389() {
         response.push_attribute(StunAttribute::SourceAddress(response_socket.local_addr));
-        if let Some(changed_socket) = changed_address_socket(inner, mini_socket) {
+        if let Some(changed_socket) = changed_address_socket(inner, mini_socket, peer) {
             response.push_attribute(StunAttribute::ChangedAddress(changed_socket.local_addr));
         }
     }
@@ -330,9 +330,25 @@ async fn handle_datagram(
     .await
 }
 
+fn same_network_family(left: SocketAddr, right: SocketAddr) -> bool {
+    canonicalize_sockaddr(left).is_ipv4() == canonicalize_sockaddr(right).is_ipv4()
+}
+
+fn destination_for_socket(socket: &MiniSocket, destination: SocketAddr) -> SocketAddr {
+    match (socket.local_addr, destination) {
+        (SocketAddr::V4(_), _) => canonicalize_sockaddr(destination),
+        (SocketAddr::V6(_), SocketAddr::V4(destination)) => SocketAddr::new(
+            IpAddr::V6(destination.ip().to_ipv6_mapped()),
+            destination.port(),
+        ),
+        (SocketAddr::V6(_), SocketAddr::V6(_)) => destination,
+    }
+}
+
 fn changed_address_socket(
     inner: &MiniServerInner,
     current: &Arc<MiniSocket>,
+    peer: SocketAddr,
 ) -> Option<Arc<MiniSocket>> {
     let current_addr = canonicalize_sockaddr(current.local_addr);
     inner
@@ -342,7 +358,7 @@ fn changed_address_socket(
         .iter()
         .find(|candidate| {
             let candidate_addr = canonicalize_sockaddr(candidate.local_addr);
-            candidate_addr.is_ipv4() == current_addr.is_ipv4()
+            same_network_family(candidate_addr, peer)
                 && candidate_addr.ip() != current_addr.ip()
                 && candidate_addr.port() != current_addr.port()
         })
@@ -353,6 +369,7 @@ fn select_response_socket(
     inner: &MiniServerInner,
     current: &Arc<MiniSocket>,
     change_request: ChangeRequest,
+    peer: SocketAddr,
 ) -> Arc<MiniSocket> {
     if !change_request.change_ip() && !change_request.change_port() {
         return current.clone();
@@ -366,7 +383,7 @@ fn select_response_socket(
     let current_addr = canonicalize_sockaddr(current.local_addr);
     for candidate in sockets.iter() {
         let candidate_addr = canonicalize_sockaddr(candidate.local_addr);
-        if candidate_addr == current_addr || candidate_addr.is_ipv4() != current_addr.is_ipv4() {
+        if candidate_addr == current_addr || !same_network_family(candidate_addr, peer) {
             continue;
         }
         let ip_differs = candidate_addr.ip() != current_addr.ip();
@@ -458,6 +475,7 @@ async fn send_response(
     } else {
         response.encode()?
     };
+    let destination = destination_for_socket(socket, destination);
     socket
         .socket
         .send_to(&encoded, destination)
