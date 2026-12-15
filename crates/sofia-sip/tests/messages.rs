@@ -294,6 +294,13 @@ fn compact_encoding_compacts_known_names() {
         "{compact}"
     );
     assert!(!compact.contains("one\",Digest"), "{compact}");
+
+    let mut msg = msg;
+    for header in &mut msg.headers {
+        header.name = header.name.to_ascii_lowercase();
+    }
+    let compact = text(msg.encode_compact());
+    assert!(!compact.contains("one\",Digest"), "{compact}");
 }
 
 #[test]

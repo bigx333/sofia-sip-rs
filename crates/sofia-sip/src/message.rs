@@ -415,13 +415,14 @@ impl SipMessage {
                 // header fields because their values already contain commas.
                 // Other repeated fields may be combined when adjacent, as
                 // upstream's chained list representation does.
-                let combine_repeated = !matches!(
-                    header.name.as_str(),
-                    "Authorization"
-                        | "Proxy-Authorization"
-                        | "WWW-Authenticate"
-                        | "Proxy-Authenticate"
-                );
+                let combine_repeated = ![
+                    "Authorization",
+                    "Proxy-Authorization",
+                    "WWW-Authenticate",
+                    "Proxy-Authenticate",
+                ]
+                .iter()
+                .any(|name| header.name.eq_ignore_ascii_case(name));
                 let mut end = index + 1;
                 while combine_repeated
                     && end < self.headers.len()
