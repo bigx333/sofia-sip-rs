@@ -753,7 +753,10 @@ fn parse_chunked_body(
     eof: bool,
     expander: Option<&CompactHeaderExpander>,
 ) -> Result<Option<(Bytes, Vec<RawHeader>, usize)>> {
-    let mut body = Vec::new();
+    // Record chunk extents while scanning. Copying them into the decoded
+    // body only after the final chunk avoids quadratic copy work when a
+    // large chunked upload arrives in many TCP reads.
+    let mut chunks: Vec<(usize, usize)> = Vec::new();
 
     loop {
         let Some((line_end, ending_len)) = find_line_end(data, pos, eof) else {
@@ -808,6 +811,11 @@ fn parse_chunked_body(
             if !trailer_separator {
                 return Ok(None);
             }
+            let body_len = chunks.iter().map(|(_, len)| *len).sum();
+            let mut body = Vec::with_capacity(body_len);
+            for (start, len) in chunks {
+                body.extend_from_slice(&data[start..start + len]);
+            }
             return Ok(Some((Bytes::copy_from_slice(&body), trailers, end)));
         }
 
@@ -821,7 +829,7 @@ fn parse_chunked_body(
             }
             return Ok(None);
         }
-        body.extend_from_slice(&data[pos..pos + size]);
+        chunks.push((pos, size));
         pos += size;
 
         match byte_at(data, pos) {
