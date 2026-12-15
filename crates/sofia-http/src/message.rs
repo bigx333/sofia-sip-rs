@@ -562,6 +562,9 @@ impl HttpMessage {
     }
 
     /// Replaces the body and synchronizes a single `Content-Length` header.
+    /// Fixed-length completion removes typed `Transfer-Encoding` fields so
+    /// the encoder cannot emit unframed bytes for a message still declaring
+    /// chunked transfer coding.
     pub fn set_body(&mut self, body: impl Into<Bytes>) -> Result<()> {
         self.body = body.into();
         self.update_content_length()
@@ -570,6 +573,8 @@ impl HttpMessage {
     fn update_content_length(&mut self) -> Result<()> {
         let len =
             u32::try_from(self.body.len()).map_err(|_| HttpError::BodyTooLarge(self.body.len()))?;
+        self.headers
+            .retain(|header| !matches!(header, HttpHeader::TransferEncoding(_)));
         let typed = HttpHeader::ContentLength(ContentLength(len));
         if let Some(position) = self
             .headers
@@ -602,8 +607,11 @@ impl HttpMessage {
     /// Ensures that a `Content-Length` header is present, matching upstream
     /// `http_message_complete()`. An existing value is preserved even when it
     /// differs from the body length; use [`HttpMessage::set_body`] when the
-    /// header should instead be recalculated.
+    /// header should instead be recalculated. Typed `Transfer-Encoding` fields
+    /// are removed because the result is explicitly fixed-length.
     pub fn complete(&mut self) -> Result<()> {
+        self.headers
+            .retain(|header| !matches!(header, HttpHeader::TransferEncoding(_)));
         if let Some(existing) = self.content_length() {
             self.framing = BodyFraming::ContentLength(u64::from(existing.0));
             return Ok(());

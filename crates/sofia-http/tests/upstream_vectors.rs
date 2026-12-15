@@ -578,6 +578,39 @@ fn chunked_message_with_trailer_round_trip() {
 }
 
 #[test]
+fn fixed_length_completion_replaces_chunked_framing() {
+    let response_wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+
+    let mut edited = HttpMessage::parse(response_wire).unwrap();
+    edited.set_body(Bytes::from_static(b"hello")).unwrap();
+    assert!(edited.transfer_encoding().is_none());
+    assert_eq!(edited.content_length().unwrap().0, 5);
+    assert_eq!(edited.framing, BodyFraming::ContentLength(5));
+    let encoded = edited.encode();
+    assert!(!encoded
+        .windows(b"Transfer-Encoding".len())
+        .any(|window| window == b"Transfer-Encoding"));
+    let reparsed = HttpMessage::parse(encoded).unwrap();
+    assert_eq!(reparsed.body, b"hello".as_slice());
+    assert_eq!(reparsed.framing, BodyFraming::ContentLength(5));
+
+    let mut completed = HttpMessage::parse(response_wire).unwrap();
+    completed.complete().unwrap();
+    assert!(completed.transfer_encoding().is_none());
+    assert_eq!(completed.content_length().unwrap().0, 0);
+    assert_eq!(completed.framing, BodyFraming::ContentLength(0));
+
+    let mut request = HttpMessage::parse(
+        b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+    )
+    .unwrap();
+    request.complete_request().unwrap();
+    assert!(request.transfer_encoding().is_none());
+    assert_eq!(request.content_length().unwrap().0, 0);
+    assert_eq!(request.framing, BodyFraming::ContentLength(0));
+}
+
+#[test]
 fn lf_and_cr_only_chunked_vectors_parse() {
     for (line, size1, size2) in [("\n", "48", "8"), ("\r", "48", "8")] {
         let wire = format!(

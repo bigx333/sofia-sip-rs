@@ -18,8 +18,10 @@
 //! junk after an `If-Range` date is rejected, invalid `Set-Cookie` expiration
 //! dates are rejected, multi-cookie comma splitting follows the documented
 //! grammar consistently, versions such as `HTTP/` with an empty second token
-//! are rejected, and chunked bodies must be terminated rather than ending
-//! abruptly at end of stream.
+//! are rejected, chunked bodies must be terminated rather than ending
+//! abruptly at end of stream, and fixed-length completion removes
+//! transfer-coding headers instead of emitting an inconsistent TE+CL wire
+//! representation.
 
 #![forbid(unsafe_code)]
 
