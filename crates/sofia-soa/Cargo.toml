@@ -11,3 +11,4 @@ publish = false
 sofia-bnf = { workspace = true }
 sofia-sdp = { workspace = true }
 sofia-su = { workspace = true }
+thiserror = { workspace = true }
