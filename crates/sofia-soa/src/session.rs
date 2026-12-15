@@ -1012,6 +1012,7 @@ impl SoaSession {
         ) {
             if self.local_user_version != user_version {
                 synchronize_session_ice_credentials(&mut local, &user);
+                self.refresh_generated_origin_address(&mut local, &user)?;
             }
             update_connection_inheritance(
                 &mut local,
@@ -1103,6 +1104,29 @@ impl SoaSession {
             self.local = Some(description);
         }
 
+        Ok(())
+    }
+
+    fn refresh_generated_origin_address(
+        &self,
+        local: &mut SdpSession,
+        user: &SdpSession,
+    ) -> Result<(), SoaError> {
+        let Some(origin) = local.origin.as_ref() else {
+            return Ok(());
+        };
+        let preserve_user_origin = user.origin.as_ref().is_some_and(|user_origin| {
+            valid_connection(&user_origin.address)
+                && sdp_connection_cmp(&user_origin.address, &origin.address) == 0
+        });
+        if preserve_user_origin {
+            return Ok(());
+        }
+
+        let session = local.clone();
+        let current = session.origin.as_ref().map(|origin| origin.address.clone());
+        let chosen = choose_local_connection(&self.config, current.as_ref(), Some(&session))?;
+        local.origin.as_mut().expect("origin checked above").address = chosen;
         Ok(())
     }
 

@@ -1042,6 +1042,29 @@ fn configured_address_list_follows_address_family_preference() {
 }
 
 #[test]
+fn changed_configured_local_address_refreshes_origin_and_connection() {
+    let mut a = endpoint("192.0.2.4", "m=audio 5008 RTP/AVP 0 8\r\n");
+    let mut b = endpoint("127.0.0.3", "m=audio 5004 RTP/AVP 0 8\r\n");
+    complete_roundtrip(&mut a, &mut b);
+    assert_eq!(
+        a.local_sdp()
+            .unwrap()
+            .origin
+            .as_ref()
+            .unwrap()
+            .address
+            .address,
+        "192.0.2.4"
+    );
+
+    a.update_config(|config| config.local_address = Some("192.0.2.5".to_owned()));
+    complete_roundtrip(&mut a, &mut b);
+    let local = a.local_sdp().unwrap();
+    assert_eq!(local.origin.as_ref().unwrap().address.address, "192.0.2.5");
+    assert_eq!(local.connection.as_ref().unwrap().address, "192.0.2.5");
+}
+
+#[test]
 fn nonlocal_user_connection_is_not_reused_as_origin_address() {
     let mut session = SoaSession::new(SoaConfig::default()).unwrap();
     session
