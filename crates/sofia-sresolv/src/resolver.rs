@@ -307,11 +307,16 @@ impl SresResolver {
         let id = rand::thread_rng().gen::<u16>();
         let query = Packet::new_query(id, name, qtype).encode()?;
         let mut last_error = None;
+        let mut error_response = None::<Packet>;
+        let mut error_servers = HashSet::new();
         let attempts = self.config.attempts.max(1);
 
-        for attempt in 0..attempts {
+        'attempts: for attempt in 0..attempts {
             let timeout = backoff_timeout(self.config.timeout, attempt);
             for server in self.ordered_nameservers() {
+                if error_servers.contains(&server) {
+                    continue;
+                }
                 trace!(%server, attempt, %name, %qtype, "sending DNS query");
                 let udp_result = udp_exchange(server, &query, id, timeout).await;
                 let response = match udp_result {
@@ -337,7 +342,17 @@ impl SresResolver {
                             match tcp_fallback_exchange(server, &query, id, name, qtype, timeout)
                                 .await
                             {
-                                Ok(packet) => return Ok(packet),
+                                Ok(packet) => {
+                                    if retryable_dns_error(packet.header.response_code) {
+                                        error_servers.insert(server);
+                                        error_response.get_or_insert(packet);
+                                        if error_servers.len() == self.config.nameservers.len() {
+                                            break 'attempts;
+                                        }
+                                        continue;
+                                    }
+                                    return Ok(packet);
+                                }
                                 Err(error) => {
                                     last_error = Some(error);
                                     continue;
@@ -352,7 +367,17 @@ impl SresResolver {
                 if packet.header.truncated {
                     debug!(%server, %name, %qtype, "UDP response truncated; retrying over TCP");
                     match tcp_fallback_exchange(server, &query, id, name, qtype, timeout).await {
-                        Ok(packet) => return Ok(packet),
+                        Ok(packet) => {
+                            if retryable_dns_error(packet.header.response_code) {
+                                error_servers.insert(server);
+                                error_response.get_or_insert(packet);
+                                if error_servers.len() == self.config.nameservers.len() {
+                                    break 'attempts;
+                                }
+                                continue;
+                            }
+                            return Ok(packet);
+                        }
                         Err(error) => {
                             last_error = Some(error);
                             continue;
@@ -360,8 +385,20 @@ impl SresResolver {
                     }
                 }
 
+                if retryable_dns_error(packet.header.response_code) {
+                    error_servers.insert(server);
+                    error_response.get_or_insert(packet);
+                    if error_servers.len() == self.config.nameservers.len() {
+                        break 'attempts;
+                    }
+                    continue;
+                }
                 return Ok(packet);
             }
+        }
+
+        if let Some(packet) = error_response {
+            return Ok(packet);
         }
 
         Err(match last_error {
@@ -385,6 +422,10 @@ impl SresResolver {
             .copied()
             .collect::<Vec<_>>()
     }
+}
+
+fn retryable_dns_error(code: ResponseCode) -> bool {
+    !matches!(code, ResponseCode::NoError | ResponseCode::NameError)
 }
 
 fn response_indicates_truncation(response: &Bytes) -> bool {

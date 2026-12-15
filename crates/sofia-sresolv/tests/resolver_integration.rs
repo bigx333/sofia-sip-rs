@@ -392,3 +392,27 @@ async fn malformed_truncated_udp_response_still_falls_back_to_tcp() {
         .collect::<Vec<_>>();
     assert_eq!(protocols, vec![QueryProtocol::Udp, QueryProtocol::Tcp]);
 }
+
+#[tokio::test]
+async fn server_failure_tries_secondary_nameserver() {
+    let failing = MockDnsServer::start(DnsZone::new()).await;
+    failing.set_response_code(ResponseCode::ServerFailure);
+    let mut zone = DnsZone::new();
+    zone.insert(a("fallback.example.com", Ipv4Addr::new(192, 0, 2, 111)));
+    let answering = MockDnsServer::start(zone).await;
+    let config = SresConfig::builder()
+        .nameserver(failing.addr())
+        .nameserver(answering.addr())
+        .timeout(Duration::from_millis(40))
+        .attempts(2)
+        .build();
+    let resolver = SresResolver::new(config).unwrap();
+
+    let records = resolver
+        .resolve("fallback.example.com", RecordType::A)
+        .await
+        .unwrap();
+    assert!(matches!(records[0].data, RData::A(_)));
+    assert_eq!(failing.query_count(), 1);
+    assert_eq!(answering.query_count(), 1);
+}
