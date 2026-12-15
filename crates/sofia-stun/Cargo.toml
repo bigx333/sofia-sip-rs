@@ -8,5 +8,16 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bytes.workspace = true
+hmac.workspace = true
+rand.workspace = true
+sha1.workspace = true
+socket2.workspace = true
 sofia-sresolv = { workspace = true }
 sofia-su = { workspace = true }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
