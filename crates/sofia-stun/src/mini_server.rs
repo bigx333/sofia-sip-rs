@@ -9,7 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
-use socket2::SockRef;
+use socket2::{Domain, Protocol, SockAddr, SockRef, Socket, Type};
 use sofia_su::net::canonicalize_sockaddr;
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
@@ -302,7 +302,7 @@ async fn handle_datagram(
     let destination = response_address.unwrap_or(peer);
     let change_request = change_request_attribute(&request).unwrap_or_default();
     let (response_socket, response_source) =
-        select_response_socket(inner, mini_socket, change_request, destination).await;
+        select_response_socket(inner, mini_socket, change_request, destination);
 
     let mut response =
         StunMessage::with_transaction_id(StunMessageType::BindingResponse, request.transaction_id);
@@ -312,8 +312,7 @@ async fn handle_datagram(
     }
     if !request.is_rfc5389() {
         response.push_attribute(StunAttribute::SourceAddress(response_source));
-        if let Some(changed_address) = changed_address_socket(inner, mini_socket, destination).await
-        {
+        if let Some(changed_address) = changed_address_socket(inner, mini_socket, destination) {
             response.push_attribute(StunAttribute::ChangedAddress(changed_address));
         }
     }
@@ -383,7 +382,7 @@ fn is_ipv6_only(socket: &UdpSocket) -> bool {
     SockRef::from(socket).only_v6().unwrap_or(true)
 }
 
-async fn effective_response_address(socket: &MiniSocket, peer: SocketAddr) -> Option<SocketAddr> {
+fn effective_response_address(socket: &MiniSocket, peer: SocketAddr) -> Option<SocketAddr> {
     let local = canonicalize_sockaddr(socket.local_addr);
     if !local.ip().is_unspecified() {
         return Some(local);
@@ -396,22 +395,30 @@ async fn effective_response_address(socket: &MiniSocket, peer: SocketAddr) -> Op
     }
 
     let (bind_address, connect_address) = wildcard_probe_addresses(socket.local_addr, peer)?;
-    let probe = UdpSocket::bind(bind_address).await.ok()?;
-    probe.connect(connect_address).await.ok()?;
-    let inferred = canonicalize_sockaddr(probe.local_addr().ok()?);
+    let domain = if bind_address.is_ipv4() {
+        Domain::IPV4
+    } else {
+        Domain::IPV6
+    };
+    let probe = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP)).ok()?;
+    if bind_address.is_ipv6() {
+        probe.set_only_v6(is_ipv6_only(&socket.socket)).ok()?;
+    }
+    probe.bind(&SockAddr::from(bind_address)).ok()?;
+    probe.connect(&SockAddr::from(connect_address)).ok()?;
+    let inferred = canonicalize_sockaddr(probe.local_addr().ok()?.as_socket()?);
     Some(with_preserved_ipv6_metadata(inferred, local.port()))
 }
 
-async fn changed_address_socket(
+fn changed_address_socket(
     inner: &MiniServerInner,
     current: &Arc<MiniSocket>,
     destination: SocketAddr,
 ) -> Option<SocketAddr> {
     let current_addr = effective_response_address(current, destination)
-        .await
         .unwrap_or_else(|| canonicalize_sockaddr(current.local_addr));
     for candidate in sockets(inner) {
-        let Some(candidate_addr) = effective_response_address(&candidate, destination).await else {
+        let Some(candidate_addr) = effective_response_address(&candidate, destination) else {
             continue;
         };
         if candidate_addr.is_ipv4() == current_addr.is_ipv4()
@@ -424,21 +431,20 @@ async fn changed_address_socket(
     None
 }
 
-async fn select_response_socket(
+fn select_response_socket(
     inner: &MiniServerInner,
     current: &Arc<MiniSocket>,
     change_request: ChangeRequest,
     destination: SocketAddr,
 ) -> (Arc<MiniSocket>, SocketAddr) {
     let current_addr = effective_response_address(current, destination)
-        .await
         .unwrap_or_else(|| canonicalize_sockaddr(current.local_addr));
     if !change_request.change_ip() && !change_request.change_port() {
         return (current.clone(), current_addr);
     }
 
     for candidate in sockets(inner) {
-        let Some(candidate_addr) = effective_response_address(&candidate, destination).await else {
+        let Some(candidate_addr) = effective_response_address(&candidate, destination) else {
             continue;
         };
         if candidate_addr == current_addr || candidate_addr.is_ipv4() != current_addr.is_ipv4() {
