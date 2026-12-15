@@ -256,7 +256,11 @@ fn render_connection(output: &mut String, connection: &SdpConnection) -> Result<
     }
 
     output.push_str(&connection.address);
-    if connection.multicast || connection.ttl != 0 {
+    if connection.addr_type == SdpAddrType::Ip6 {
+        if connection.multicast || connection.groups > 1 {
+            output.write_fmt_arguments(format_args!("/{}", connection.groups));
+        }
+    } else if connection.multicast || connection.ttl != 0 {
         output.write_fmt_arguments(format_args!("/{}", connection.ttl));
         if connection.groups > 1 {
             output.write_fmt_arguments(format_args!("/{}", connection.groups));

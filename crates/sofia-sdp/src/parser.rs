@@ -499,19 +499,32 @@ fn parse_connection(text: &str, flags: SdpParseFlags) -> Result<SdpConnection, S
         let mut groups = 1u64;
         let mut multicast = false;
 
-        if let Some(ttl_text) = parts.next() {
-            let ttl_value = parse_u64_exact(ttl_text).ok_or_else(|| "invalid ttl".to_owned())?;
-            if ttl_value >= 256 {
-                return Err("invalid ttl".to_owned());
-            }
-            ttl = ttl_value as u8;
-            multicast = true;
-
-            if let Some(groups_text) = parts.next() {
-                groups = parse_u64_exact(groups_text)
+        if let Some(first_suffix) = parts.next() {
+            if addr_type == SdpAddrType::Ip6 {
+                // RFC 4566 uses the single IPv6 multicast suffix as the
+                // number of contiguous group addresses; IPv6 multicast has
+                // no TTL scoping field.
+                groups = parse_u64_exact(first_suffix)
                     .ok_or_else(|| "invalid number of multicast groups".to_owned())?;
                 if groups == 0 {
                     return Err("invalid number of multicast groups".to_owned());
+                }
+                multicast = true;
+            } else {
+                let ttl_value =
+                    parse_u64_exact(first_suffix).ok_or_else(|| "invalid ttl".to_owned())?;
+                if ttl_value >= 256 {
+                    return Err("invalid ttl".to_owned());
+                }
+                ttl = ttl_value as u8;
+                multicast = true;
+
+                if let Some(groups_text) = parts.next() {
+                    groups = parse_u64_exact(groups_text)
+                        .ok_or_else(|| "invalid number of multicast groups".to_owned())?;
+                    if groups == 0 {
+                        return Err("invalid number of multicast groups".to_owned());
+                    }
                 }
             }
             if parts.next().is_some() {

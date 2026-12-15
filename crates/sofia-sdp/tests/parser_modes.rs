@@ -158,12 +158,37 @@ c=IN IP6 ff15::1/64\r\n";
     assert_eq!(media.connections[0].address, "224.0.0.2");
     assert_eq!(media.connections[0].ttl, 127);
     assert_eq!(media.connections[1].addr_type, SdpAddrType::Ip6);
-    assert_eq!(media.connections[1].ttl, 64);
+    assert_eq!(media.connections[1].ttl, 0);
+    assert_eq!(media.connections[1].groups, 64);
 
     let output = print_sdp(&session, SdpPrintFlags::empty()).unwrap();
     assert!(output.contains("c=IN IP4 224.0.0.1/127/4\r\n"));
     assert!(output.contains("c=IN IP4 224.0.0.2/127\r\n"));
     assert!(output.contains("c=IN IP6 ff15::1/64\r\n"));
+}
+
+#[test]
+fn ipv6_multicast_suffix_is_a_group_count_without_ttl() {
+    let input = STRICT_VALID.replace("c=IN IP4 192.0.2.1", "c=IN IP6 ff15::101/300");
+    let session = parse_sdp(input, SdpParseFlags::empty()).unwrap();
+    let connection = session.connection.as_ref().unwrap();
+    assert_eq!(connection.ttl, 0);
+    assert!(connection.multicast);
+    assert_eq!(connection.groups, 300);
+    assert!(print_sdp(&session, SdpPrintFlags::empty())
+        .unwrap()
+        .contains("c=IN IP6 ff15::101/300\r\n"));
+
+    for suffix in ["0", "2/3"] {
+        let input = STRICT_VALID.replace(
+            "c=IN IP4 192.0.2.1",
+            &format!("c=IN IP6 ff15::101/{suffix}"),
+        );
+        assert!(
+            parse_sdp(input, SdpParseFlags::empty()).is_err(),
+            "{suffix}"
+        );
+    }
 }
 
 #[test]
