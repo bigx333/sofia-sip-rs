@@ -6,7 +6,7 @@ use bytes::Bytes;
 use clap::Parser;
 use sofia_sip_ua::nta::{NtaAgent, NtaConfig, NtaError, OutgoingEvent};
 use sofia_sip_ua::sip::{
-    Addr, Contact, MaxForwards, NameAddr, SipHeader, SipHeaderValue, SipMessage, SipMethod,
+    Addr, MaxForwards, SipHeader, SipHeaderValue, SipMessage, SipMethod,
 };
 use sofia_sip_ua::sresolv::{SipResolutionOptions, SipTransport, SresResolver, SresSipResolver};
 use sofia_sip_ua::tport::{
@@ -349,17 +349,6 @@ pub fn build_request(request: &OptionsRequest) -> Result<SipMessage, SipOptionsE
     from.url.password = None;
     message.set_typed_header("From", SipHeaderValue::From(from));
 
-    let contact = NameAddr::parse(request.bind.as_bytes()).map_err(|error| {
-        SipOptionsError::InvalidInput(format!(
-            "invalid Contact/bind URL `{}`: {error}",
-            request.bind
-        ))
-    })?;
-    message.set_typed_header(
-        "Contact",
-        SipHeaderValue::Contact(vec![Contact::from(contact)]),
-    );
-
     message.add_header(SipHeader::new(
         "Accept",
         SipHeaderValue::Unknown(b"application/sdp".to_vec()),
@@ -626,14 +615,14 @@ mod tests {
     }
 
     #[test]
-    fn request_contains_from_contact_accept_extra_headers_and_body() {
+    fn request_contains_from_accept_extra_headers_and_body() {
         let mut request = test_request();
         request.extra = Some(Bytes::from_static(
             b"X-Probe: yes\r\nContent-Type: text/plain\r\n\r\nprobe",
         ));
         let message = build_request(&request).unwrap();
         assert!(message.header("From").is_some());
-        assert!(message.header("Contact").is_some());
+        assert!(message.header("Contact").is_none());
         assert!(message.header("Accept").is_some());
         assert!(message.header("X-Probe").is_some());
         assert_eq!(message.body.as_ref(), b"probe");
