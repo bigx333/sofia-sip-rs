@@ -1429,6 +1429,102 @@ async fn send_ack_uses_refreshed_contact_for_registered_dialog() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retransmitted_initial_2xx_does_not_roll_back_target_refresh() {
+    let (initial_peer, initial_addr) = udp_agent().await;
+    let (refreshed_peer, refreshed_addr) = udp_agent().await;
+    let (client, _) = udp_agent().await;
+
+    let initial_target = format!("sip:bob@{initial_addr};transport=udp");
+    let refreshed_target = format!("sip:bob@{refreshed_addr};transport=udp");
+    let leg = Leg::new_dialog(
+        addr("<sip:alice@example.com>;tag=local"),
+        addr("<sip:bob@example.com>;tag=remote"),
+        b"ack-stale-target".to_vec(),
+    );
+    leg.set_local_cseq(1);
+    leg.client_route(&[], Some(sofia_url::Url::parse(&initial_target).unwrap()));
+    client.insert_leg(leg.clone());
+
+    let mut initial_invite = request(
+        SipMethod::Invite,
+        initial_target.clone(),
+        "ack-stale-target",
+        1,
+    );
+    initial_invite.set_typed_header(
+        "From",
+        SipHeaderValue::From(addr("<sip:alice@example.com>;tag=local")),
+    );
+    initial_invite.set_typed_header(
+        "Via",
+        SipHeaderValue::Via(
+            Via::parse_list(b"SIP/2.0/UDP client.example;branch=z9hG4bKinitial").unwrap(),
+        ),
+    );
+    let mut initial_response =
+        sofia_nta::stateless::build_response(&initial_invite, 200, None, None, Some("remote"))
+            .unwrap();
+    initial_response.set_typed_header(
+        "Contact",
+        SipHeaderValue::Contact(
+            Contact::parse_list(format!("<sip:bob@{initial_addr};transport=udp>").as_bytes())
+                .unwrap(),
+        ),
+    );
+
+    let mut reinvite = request(
+        SipMethod::Invite,
+        initial_target.clone(),
+        "ack-stale-target",
+        2,
+    );
+    reinvite.set_typed_header(
+        "From",
+        SipHeaderValue::From(addr("<sip:alice@example.com>;tag=local")),
+    );
+    reinvite.set_typed_header(
+        "To",
+        SipHeaderValue::To(addr("<sip:bob@example.com>;tag=remote")),
+    );
+    reinvite.set_typed_header(
+        "Via",
+        SipHeaderValue::Via(
+            Via::parse_list(b"SIP/2.0/UDP client.example;branch=z9hG4bKrefresh").unwrap(),
+        ),
+    );
+    let mut refresh_response =
+        sofia_nta::stateless::build_response(&reinvite, 200, None, None, Some("remote")).unwrap();
+    refresh_response.set_typed_header(
+        "Contact",
+        SipHeaderValue::Contact(
+            Contact::parse_list(format!("<sip:bob@{refreshed_addr};transport=udp>").as_bytes())
+                .unwrap(),
+        ),
+    );
+
+    client.send_ack(&reinvite, &refresh_response).await.unwrap();
+    assert_eq!(
+        leg.remote_target().unwrap().to_string(),
+        refreshed_target,
+        "target-refresh 2xx must install the refreshed Contact"
+    );
+
+    client
+        .send_ack(&initial_invite, &initial_response)
+        .await
+        .unwrap();
+    assert_eq!(
+        leg.remote_target().unwrap().to_string(),
+        refreshed_target,
+        "retransmitted initial 2xx must not roll back the refreshed target"
+    );
+
+    initial_peer.shutdown().await;
+    refreshed_peer.shutdown().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn final_response_without_record_route_replaces_early_routes() {
     let (server, server_addr) = udp_agent().await;
     let (client, _) = udp_agent().await;

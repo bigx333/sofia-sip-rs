@@ -52,6 +52,7 @@ struct LegState {
     remote_cseq: Option<u32>,
     route_set: Vec<RouteEntry>,
     remote_target: Option<Url>,
+    target_update_cseq: Option<u32>,
     loose_route: bool,
     match_url: Option<Url>,
     match_method: Option<SipMethod>,
@@ -80,6 +81,7 @@ impl Leg {
                 remote_cseq: None,
                 route_set: Vec::new(),
                 remote_target: None,
+                target_update_cseq: None,
                 loose_route: true,
                 match_url: None,
                 match_method: None,
@@ -100,6 +102,7 @@ impl Leg {
                 remote_cseq: None,
                 route_set: Vec::new(),
                 remote_target: Some(url.clone()),
+                target_update_cseq: None,
                 loose_route: true,
                 match_url: Some(url),
                 match_method: method,
@@ -215,6 +218,24 @@ impl Leg {
         self.state.lock().expect("leg mutex poisoned").remote_target = Some(contact.url.clone());
     }
 
+    /// Updates the remote target only when the response's request sequence is
+    /// at least as new as the sequence that produced the current target. This
+    /// keeps a retransmitted 2xx to an older INVITE from rolling back a newer
+    /// target refresh.
+    pub(crate) fn set_remote_target_ordered(
+        &self,
+        contact: &sofia_sip::Contact,
+        cseq: Option<u32>,
+    ) {
+        let mut state = self.state.lock().expect("leg mutex poisoned");
+        if target_update_is_fresh(state.target_update_cseq, cseq) {
+            state.remote_target = Some(contact.url.clone());
+            if let Some(cseq) = cseq {
+                state.target_update_cseq = Some(cseq);
+            }
+        }
+    }
+
     /// Installs a route set learned by a UAC from Record-Route headers in a
     /// response. RFC 3261 Section 12.1.2 reverses the response order for the
     /// client route set.
@@ -224,6 +245,28 @@ impl Leg {
         state.loose_route = state.route_set.first().map_or(true, route_is_loose);
         if target.is_some() {
             state.remote_target = target;
+        }
+    }
+
+    /// Applies a dialog-creating response's route set while ordering its
+    /// remote-target update against target refreshes already applied to this
+    /// leg.
+    pub(crate) fn client_route_ordered(
+        &self,
+        record_route: &[RouteEntry],
+        target: Option<Url>,
+        cseq: Option<u32>,
+    ) {
+        let mut state = self.state.lock().expect("leg mutex poisoned");
+        state.route_set = record_route.iter().rev().cloned().collect();
+        state.loose_route = state.route_set.first().map_or(true, route_is_loose);
+        if let Some(target) = target {
+            if target_update_is_fresh(state.target_update_cseq, cseq) {
+                state.remote_target = Some(target);
+                if let Some(cseq) = cseq {
+                    state.target_update_cseq = Some(cseq);
+                }
+            }
         }
     }
 
@@ -365,6 +408,13 @@ fn route_is_loose(entry: &RouteEntry) -> bool {
             .split(';')
             .any(|param| param.eq_ignore_ascii_case("lr"))
     })
+}
+
+fn target_update_is_fresh(current: Option<u32>, incoming: Option<u32>) -> bool {
+    match (current, incoming) {
+        (_, None) | (None, Some(_)) => true,
+        (Some(current), Some(incoming)) => incoming >= current,
+    }
 }
 
 fn tags_match(expected: &Option<Vec<u8>>, actual: Option<&Vec<u8>>) -> bool {

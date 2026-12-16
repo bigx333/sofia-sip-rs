@@ -394,8 +394,7 @@ impl NtaAgent {
             }
             leg
         };
-        let dialog_creating = request.to().and_then(|to| to.tag.as_ref()).is_none();
-        apply_response_dialog_routing(&leg, response, dialog_creating);
+        apply_response_dialog_routing(&leg, &request, response);
         self.insert_leg(leg.clone());
         Ok(leg)
     }
@@ -609,8 +608,7 @@ impl NtaAgent {
             // forget the path already learned for the dialog. Apply the
             // response's target refresh before sending the ACK: the ACK is a
             // new in-dialog request and must use the refreshed destination.
-            let dialog_creating = request.to().and_then(|to| to.tag.as_ref()).is_none();
-            apply_response_dialog_routing(&existing, response, dialog_creating);
+            apply_response_dialog_routing(&existing, request, response);
             existing
         } else {
             let leg = Leg::new_dialog(local, remote, call_id);
@@ -1551,18 +1549,22 @@ fn requires_100rel(response: &SipMessage) -> bool {
         })
 }
 
-fn apply_response_dialog_routing(leg: &Leg, response: &SipMessage, dialog_creating: bool) {
+fn apply_response_dialog_routing(leg: &Leg, request: &SipMessage, response: &SipMessage) {
     let record_routes: Vec<_> = response.record_routes().into_iter().cloned().collect();
     let target = response
         .contacts()
         .first()
         .map(|contact| contact.url.clone());
+    let cseq = request.cseq().map(|cseq| cseq.sequence);
+    let dialog_creating = request.to().and_then(|to| to.tag.as_ref()).is_none();
     if dialog_creating {
         // RFC 3261 Section 12.1.2 makes the dialog-creating response
         // authoritative for the client route set. In particular, a final
         // response without Record-Route replaces routes learned from an early
-        // provisional response with the empty set.
-        leg.client_route(&record_routes, target);
+        // provisional response with the empty set. The target update itself
+        // is sequence-ordered so a retransmitted initial 2xx cannot undo a
+        // newer target refresh already applied to this leg.
+        leg.client_route_ordered(&record_routes, target, cseq);
         return;
     }
 
@@ -1574,7 +1576,7 @@ fn apply_response_dialog_routing(leg: &Leg, response: &SipMessage, dialog_creati
         .is_some_and(|line| (200..300).contains(&line.status));
     if success {
         if let Some(contact) = response.contacts().first() {
-            leg.set_remote_target(contact);
+            leg.set_remote_target_ordered(contact, cseq);
         }
     }
 }
