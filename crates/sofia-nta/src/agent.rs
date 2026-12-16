@@ -1154,7 +1154,14 @@ impl NtaAgent {
         if !local.ip().is_unspecified() {
             return Ok((local.ip().to_string(), local.port()));
         }
-        source_address_for(target.address).map(|address| (address.ip().to_string(), local.port()))
+        // The probe only discovers a useful source address for the Via. An
+        // unroutable first RFC 3263 target must not abort the transaction
+        // before its failover targets are tried; the transport layer reports
+        // that target's failure and the client-transaction actor advances.
+        let probed = source_address_for(target.address)
+            .map(|address| address.ip().to_string())
+            .unwrap_or_else(|_| local.ip().to_string());
+        Ok((probed, local.port()))
     }
 }
 

@@ -2256,6 +2256,80 @@ async fn tcp_failover_can_use_ipv6_backup_with_ipv4_listener() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unroutable_ipv6_tcp_target_does_not_block_ipv4_failover() {
+    let (server, server_addr) = tcp_agent().await;
+    let unroutable: Ipv6Addr = "fe80::1".parse().unwrap();
+    let mut records = HashMap::new();
+    records.insert(
+        (canonical_dns_name("example.test"), RecordType::Naptr),
+        vec![RData::Naptr {
+            order: 10,
+            preference: 10,
+            flags: "S".to_owned(),
+            services: "SIP+D2T".to_owned(),
+            regexp: String::new(),
+            replacement: canonical_dns_name("_sip._tcp.example.test"),
+        }],
+    );
+    records.insert(
+        (
+            canonical_dns_name("_sip._tcp.example.test"),
+            RecordType::Srv,
+        ),
+        vec![
+            RData::Srv {
+                priority: 1,
+                weight: 1,
+                port: 5060,
+                target: canonical_dns_name("bad.example.test"),
+            },
+            RData::Srv {
+                priority: 2,
+                weight: 1,
+                port: server_addr.port(),
+                target: canonical_dns_name("good.example.test"),
+            },
+        ],
+    );
+    records.insert(
+        (canonical_dns_name("bad.example.test"), RecordType::Aaaa),
+        vec![RData::Aaaa(unroutable)],
+    );
+    records.insert(
+        (canonical_dns_name("good.example.test"), RecordType::A),
+        vec![RData::A(Ipv4Addr::LOCALHOST)],
+    );
+    let dns_addr = spawn_dns_server(records).await;
+    let dns_config = SresConfig::builder()
+        .nameserver(dns_addr)
+        .timeout(Duration::from_millis(40))
+        .attempts(2)
+        .build();
+    let resolver = SresResolver::new(dns_config).unwrap();
+    let client = NtaAgent::with_resolver(test_config(), resolver);
+    client
+        .bind_tport(&TpName::new(TransportProtocol::Tcp, "0.0.0.0", Some(0)))
+        .await
+        .unwrap();
+
+    let outgoing = client
+        .send_request(request(
+            SipMethod::Options,
+            "sip:service@example.test".to_owned(),
+            "unroutable-ipv6-failover",
+            1,
+        ))
+        .await
+        .unwrap();
+    let (incoming, _) = next_incoming(&server).await;
+    incoming.reply(200, None).await.unwrap();
+    assert_eq!(status(&next_response(&outgoing).await), 200);
+
+    server.shutdown().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rfc3263_transport_error_failover_uses_next_naptr_target() {
     let (server, server_addr) = udp_agent().await;
     let closed_tcp = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
