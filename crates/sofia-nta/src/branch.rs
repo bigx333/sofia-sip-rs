@@ -60,8 +60,11 @@ fn update_url_digest(md5: &mut SuMd5, url: &sofia_url::Url) {
 ///
 /// The digest input mirrors upstream `stateless_branch()`: target host and
 /// port, Request-URI, Call-ID, From URI/tag, To URI, CSeq number, and Route
-/// URIs. The resulting value uses the `z9hG4bK.` form used by upstream for
-/// stateless operation.
+/// URIs. The sender's existing top Via branch is also mixed in. This keeps a
+/// proxied end-to-end ACK distinct from the INVITE when the UAC correctly
+/// minted a fresh ACK branch, while a CANCEL that copies the INVITE branch
+/// continues to hash to the same downstream transaction key. The resulting
+/// value uses the `z9hG4bK.` form used by upstream for stateless operation.
 #[must_use]
 pub fn generate_stateless_branch(
     message: &SipMessage,
@@ -71,6 +74,13 @@ pub fn generate_stateless_branch(
     let mut md5 = SuMd5::new();
     md5.update_str0(target_host);
     md5.update_str0(target_port);
+    if let Some(via) = message.vias().first() {
+        md5.update_str0(
+            via.branch
+                .as_deref()
+                .map(|branch| std::str::from_utf8(branch).unwrap_or_default()),
+        );
+    }
 
     if let Some(request) = message.request_line() {
         update_url_digest(&mut md5, &request.uri);
@@ -394,5 +404,51 @@ mod tests {
         let second = generate_stateless_branch(&message, Some("example.com"), Some("5060"));
         assert_eq!(first, second);
         assert!(first.starts_with("z9hG4bK."));
+    }
+
+    #[test]
+    fn stateless_branch_distinguishes_end_to_end_ack_but_not_cancel() {
+        let invite = SipMessage::parse(
+            "INVITE sip:b@example.com SIP/2.0\r\n\
+             Via: SIP/2.0/UDP host.example;branch=z9hG4bKinvite\r\n\
+             From: <sip:a@example.com>;tag=f\r\n\
+             To: <sip:b@example.com>;tag=t\r\n\
+             Call-ID: call\r\n\
+             CSeq: 42 INVITE\r\n\
+             Content-Length: 0\r\n\r\n",
+        )
+        .unwrap();
+        let ack = SipMessage::parse(
+            "ACK sip:b@example.com SIP/2.0\r\n\
+             Via: SIP/2.0/UDP host.example;branch=z9hG4bKack\r\n\
+             From: <sip:a@example.com>;tag=f\r\n\
+             To: <sip:b@example.com>;tag=t\r\n\
+             Call-ID: call\r\n\
+             CSeq: 42 ACK\r\n\
+             Content-Length: 0\r\n\r\n",
+        )
+        .unwrap();
+        let cancel = SipMessage::parse(
+            "CANCEL sip:b@example.com SIP/2.0\r\n\
+             Via: SIP/2.0/UDP host.example;branch=z9hG4bKinvite\r\n\
+             From: <sip:a@example.com>;tag=f\r\n\
+             To: <sip:b@example.com>;tag=t\r\n\
+             Call-ID: call\r\n\
+             CSeq: 42 CANCEL\r\n\
+             Content-Length: 0\r\n\r\n",
+        )
+        .unwrap();
+
+        let invite_branch = generate_stateless_branch(&invite, Some("example.com"), Some("5060"));
+        assert_ne!(
+            invite_branch,
+            generate_stateless_branch(&ack, Some("example.com"), Some("5060")),
+            "a fresh end-to-end ACK branch must remain distinct behind a stateless proxy"
+        );
+        assert_eq!(
+            invite_branch,
+            generate_stateless_branch(&cancel, Some("example.com"), Some("5060")),
+            "CANCEL copies the INVITE branch and must still match its transaction"
+        );
     }
 }
