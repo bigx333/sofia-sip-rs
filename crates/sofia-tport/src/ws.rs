@@ -297,36 +297,61 @@ impl WsTransport {
         self.inner.closed.load(Ordering::SeqCst)
     }
 
+    /// Picks the pooled connection a send may reuse, if any.
+    ///
+    /// A send naming a server reuses only a connection whose upgrade carried
+    /// that authority: two virtual hosts can share one socket address, and
+    /// the wrong upgrade misroutes the traffic. A send without a name does
+    /// not care which upgrade the pipe came from — the RFC 7118 connection
+    /// is symmetric either way — so any connection to the target qualifies;
+    /// this matters in practice because redialing a DNS-named endpoint with
+    /// the bare-IP fallback fails certificate verification when the
+    /// certificate covers only the DNS name. Accepted connections (the
+    /// `None` key) are symmetric pipes any send may reuse.
+    fn pooled_connection(
+        guard: &WsConnectionMap,
+        target: SocketAddr,
+        server_name: Option<&str>,
+    ) -> Option<Arc<WsConnection>> {
+        match server_name {
+            Some(name) if !name.is_empty() => {
+                let key = (target, Some(authority_key(target, server_name)));
+                guard
+                    .get(&key)
+                    .or_else(|| guard.get(&(target, None)))
+                    .cloned()
+            }
+            _ => guard
+                .get(&(target, Some(authority_key(target, None))))
+                .or_else(|| guard.get(&(target, None)))
+                .cloned()
+                .or_else(|| {
+                    guard
+                        .iter()
+                        .find(|((address, _), _)| *address == target)
+                        .map(|(_, connection)| connection.clone())
+                }),
+        }
+    }
+
     async fn get_or_connect(
         &self,
         target: SocketAddr,
         server_name: Option<&str>,
     ) -> Result<Arc<WsConnection>> {
-        let key = (target, Some(authority_key(target, server_name)));
-        // An outbound connection is reused only for the authority its
-        // upgrade carried; an accepted connection (the `None` key) is a
-        // symmetric pipe any send may reuse.
-        let pooled = {
+        {
             let guard = self.inner.connections.lock().await;
-            guard
-                .get(&key)
-                .or_else(|| guard.get(&(target, None)))
-                .cloned()
-        };
-        if let Some(connection) = pooled {
-            return Ok(connection);
+            if let Some(connection) = Self::pooled_connection(&guard, target, server_name) {
+                return Ok(connection);
+            }
         }
 
         let stream = TcpStream::connect(target).await?;
-        let pooled = {
+        {
             let guard = self.inner.connections.lock().await;
-            guard
-                .get(&key)
-                .or_else(|| guard.get(&(target, None)))
-                .cloned()
-        };
-        if let Some(connection) = pooled {
-            return Ok(connection);
+            if let Some(connection) = Self::pooled_connection(&guard, target, server_name) {
+                return Ok(connection);
+            }
         }
         establish_client_connection(&self.inner, stream, target, server_name).await
     }

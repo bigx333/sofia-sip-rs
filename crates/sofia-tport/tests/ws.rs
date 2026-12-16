@@ -295,3 +295,44 @@ async fn ws_virtual_hosts_on_one_socket_use_separate_connections() {
     client.shutdown().await;
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn wss_address_only_send_reuses_dns_named_connection() {
+    // The certificate covers only the DNS name: redialing for an
+    // address-only send would fail certificate verification against the
+    // bare-IP fallback, so the existing named pipe must be reused.
+    let identity = SelfSignedTlsIdentity::generate(&["sip.example.test"]).unwrap();
+    let (server_config, client_config) = identity.configs().unwrap();
+    let server = WsTransport::bind_secure(
+        loopback(),
+        TportConfig::default().with_tls_server_config(server_config),
+    )
+    .await
+    .unwrap();
+    let target = server.local_addr();
+    let client = WsTransport::connect_secure(
+        target,
+        "sip.example.test",
+        TportConfig::default().with_tls_client_config(client_config),
+    )
+    .await
+    .unwrap();
+
+    client
+        .send_to(target, None, sip_invite("wss-dns-reuse"))
+        .await
+        .expect("address-only send did not reuse the DNS-named connection");
+    assert_eq!(client.connection_count().await, 1);
+
+    let message = timeout(TEST_TIMEOUT, server.recv())
+        .await
+        .expect("server did not receive the message")
+        .unwrap();
+    assert_eq!(
+        message.message.header(b"call-id").unwrap().value,
+        b"wss-dns-reuse"
+    );
+
+    client.shutdown().await;
+    server.shutdown().await;
+}
