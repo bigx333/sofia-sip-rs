@@ -185,7 +185,21 @@ impl TportManager {
             ident: name.ident.clone(),
             forwarder,
         };
-        self.inner.transports.write().await.insert(id, managed);
+        {
+            let mut transports = self.inner.transports.write().await;
+            // Shutdown sets `closed` before draining the registry under this
+            // same write lock, so exactly one of the two owns a raced bind:
+            // either the insert lands before the drain and shutdown tears the
+            // transport down, or `closed` is already visible here and the
+            // bind cleans up after itself.
+            if self.inner.closed.load(Ordering::SeqCst) {
+                drop(transports);
+                managed.forwarder.abort();
+                managed.transport.shutdown().await;
+                return Err(TportError::Closed);
+            }
+            transports.insert(id, managed);
+        }
         debug!(transport_id = id, %protocol, %local_addr, "bound managed transport");
 
         Ok(TransportHandle {
