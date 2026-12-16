@@ -608,18 +608,33 @@ impl NtaAgent {
             .ok_or(NtaError::MissingHeader("Call-ID"))?
             .id
             .clone();
-        let leg = Leg::new_dialog(local, remote, call_id);
-        if let Some(cseq) = request.cseq() {
-            leg.set_local_cseq(cseq.sequence);
-        }
-        let record_routes: Vec<_> = response.record_routes().into_iter().cloned().collect();
-        let target = response
-            .contacts()
-            .first()
-            .map(|contact| contact.url.clone());
-        if !record_routes.is_empty() || target.is_some() {
-            leg.client_route(&record_routes, target);
-        }
+        let existing = self.core.legs.find_dialog_identity(
+            &call_id,
+            local.tag.as_deref(),
+            remote.tag.as_deref(),
+        );
+        let leg = if let Some(existing) = existing {
+            // In-dialog INVITEs depend on the leg's established route set and
+            // remote target. A response to a target refresh need not repeat
+            // Record-Route/Contact, so constructing a fresh leg here would
+            // forget the path already learned for the dialog.
+            existing
+        } else {
+            let leg = Leg::new_dialog(local, remote, call_id);
+            if let Some(cseq) = request.cseq() {
+                leg.set_local_cseq(cseq.sequence);
+            }
+            let record_routes: Vec<_> = response.record_routes().into_iter().cloned().collect();
+            let target = response
+                .contacts()
+                .first()
+                .map(|contact| contact.url.clone())
+                .or_else(|| request.request_line().map(|line| line.uri.clone()));
+            if !record_routes.is_empty() || target.is_some() {
+                leg.client_route(&record_routes, target);
+            }
+            leg
+        };
         self.send_leg_ack(&leg, request, response).await
     }
 

@@ -6,7 +6,7 @@ use bytes::Bytes;
 
 use sofia_nta::{IncomingHandle, Leg, NtaAgent, NtaConfig, NtaEvent, OutgoingEvent};
 use sofia_sip::{
-    Addr, CSeq, CallId, Contact, MaxForwards, NameAddr, SipHeaderValue, SipMessage, SipMethod,
+    Addr, CSeq, CallId, Contact, MaxForwards, NameAddr, SipHeaderValue, SipMessage, SipMethod, Via,
 };
 use sofia_sresolv::{Header, Packet, RData, RecordType, ResourceRecord, SresConfig, SresResolver};
 use sofia_tport::{SelfSignedTlsIdentity, TpName, TransportProtocol};
@@ -1263,6 +1263,51 @@ async fn reliable_provisional_response_is_acked_by_prack() {
     );
 
     server.shutdown().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_ack_reuses_registered_dialog_route_set() {
+    let mut proxy_config = test_config();
+    proxy_config.stateless = true;
+    let (proxy, proxy_addr) = agent_with_config(TransportProtocol::Udp, proxy_config).await;
+    let (client, _) = udp_agent().await;
+
+    let target = format!("sip:bob@192.0.2.1;transport=udp");
+    let leg = Leg::new_dialog(
+        addr("<sip:alice@example.com>;tag=local"),
+        addr("<sip:bob@example.com>;tag=remote"),
+        b"ack-route".to_vec(),
+    );
+    leg.client_route(
+        &[NameAddr::parse(format!("<sip:{proxy_addr};lr>").as_bytes()).unwrap()],
+        Some(sofia_url::Url::parse(&target).unwrap()),
+    );
+    client.insert_leg(leg);
+
+    let mut invite = request(SipMethod::Invite, target, "ack-route", 7);
+    invite.set_typed_header(
+        "From",
+        SipHeaderValue::From(addr("<sip:alice@example.com>;tag=local")),
+    );
+    invite.set_typed_header(
+        "Via",
+        SipHeaderValue::Via(
+            Via::parse_list(b"SIP/2.0/UDP client.example;branch=z9hG4bKinvite").unwrap(),
+        ),
+    );
+    let response =
+        sofia_nta::stateless::build_response(&invite, 200, None, None, Some("remote")).unwrap();
+
+    client.send_ack(&invite, &response).await.unwrap();
+    let forwarded_ack = next_stateless_request(&proxy).await;
+    assert_eq!(forwarded_ack.cseq().unwrap().method, SipMethod::Ack);
+    assert!(
+        !forwarded_ack.routes().is_empty(),
+        "ACK must retain the dialog route set when traversing the proxy"
+    );
+
+    proxy.shutdown().await;
     client.shutdown().await;
 }
 
