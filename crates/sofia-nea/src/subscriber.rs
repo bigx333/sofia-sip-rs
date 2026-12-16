@@ -26,6 +26,8 @@ use crate::util::{automatic_contact, generate_token, parse_contact, strip_tag};
 /// Default subscription lifetime used by upstream Sofia-SIP NEA.
 pub const NEA_DEFAULT_EXPIRES: u32 = 3600;
 
+const LOCAL_EXPIRY_GRACE: Duration = Duration::from_secs(2);
+
 /// Which SUBSCRIBE transaction a response belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubscribeKind {
@@ -719,6 +721,31 @@ async fn subscription_timer_loop(inner: Weak<ClientInner>, subscription_id: u64)
             if state.closed || state.substate == SubState::Terminated {
                 break;
             }
+        }
+        let locally_expired = {
+            let state = subscription
+                .state
+                .lock()
+                .expect("subscription mutex poisoned");
+            state.outstanding.is_none()
+                && state.dialog_active
+                && matches!(
+                    state.substate,
+                    SubState::Pending | SubState::Active | SubState::Extended
+                )
+                && state
+                    .expires_at
+                    .is_some_and(|deadline| deadline.elapsed() >= LOCAL_EXPIRY_GRACE)
+        };
+        if locally_expired {
+            terminate_locally(
+                &inner,
+                &subscription,
+                Some(TerminationReason::Timeout),
+                None,
+                false,
+            );
+            break;
         }
         let action = {
             let state = subscription

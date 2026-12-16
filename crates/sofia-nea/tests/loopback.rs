@@ -105,7 +105,7 @@ impl ClientEvents {
         description: &str,
         mut matches: impl FnMut(&SubscriberEvent) -> bool,
     ) -> SubscriberEvent {
-        timeout(Duration::from_secs(3), async {
+        timeout(Duration::from_secs(5), async {
             loop {
                 let found = {
                     let events = self.events.lock().expect("client event buffer poisoned");
@@ -1130,4 +1130,40 @@ async fn one_second_subscription_reports_nonzero_expiry_and_refreshes_early() {
     peers.client_events.close();
     peers.client.close().await;
     peers.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subscription_expires_locally_when_notifier_vanishes() {
+    let package = presence_package().with_expires(1, 1, 1);
+    let mut client_config =
+        NeaClientConfig::fast_test().with_local_uri("sip:watcher@localhost.invalid");
+    client_config.auto_refresh = false;
+    let peers = peers(
+        package,
+        NeaServerConfig::fast_test().with_authorization_policy(AuthorizationPolicy::Automatic),
+        client_config,
+    )
+    .await;
+
+    let subscription = peers
+        .client
+        .subscribe(subscribe_request(peers.server_addr, "presence", 1))
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_subscribe_response(&peers.client_events, SubscribeKind::Initial)
+            .await
+            .0,
+        200
+    );
+    let _ = wait_notify(&peers.client_events, SubState::Active).await;
+    peers.server.close().await;
+
+    let (reason, _, will_retry) = wait_client_termination(&peers.client_events).await;
+    assert_eq!(reason, Some(TerminationReason::Timeout));
+    assert!(!will_retry);
+    assert_eq!(subscription.state(), SubState::Terminated);
+
+    peers.client_events.close();
+    peers.client.close().await;
 }
