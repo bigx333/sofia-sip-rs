@@ -292,12 +292,21 @@ impl AuthPasswdStore {
     }
 
     /// Reloads the backing file when its modification time or size changed.
+    ///
+    /// Removing the backing file revokes its file-backed entries while keeping
+    /// manually added entries. If the file reappears, it is loaded again.
     pub fn reload_if_needed(&mut self) -> Result<bool> {
         let Some(path) = self.path.clone() else {
             return Ok(false);
         };
         let metadata = match std::fs::metadata(&path) {
             Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let had_file_entries = self.entries.iter().any(|entry| entry.from_file);
+                self.entries.retain(|entry| !entry.from_file);
+                self.file_stamp = None;
+                return Ok(had_file_entries);
+            }
             Err(_) => return Ok(false),
         };
         let stamp = (metadata.modified().unwrap_or(UNIX_EPOCH), metadata.len());

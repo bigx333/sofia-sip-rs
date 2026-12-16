@@ -95,3 +95,22 @@ fn malformed_and_comment_lines_are_skipped() {
     assert_eq!(entry.ident.as_deref(), Some("identity"));
     fs::remove_file(&path).unwrap();
 }
+
+#[test]
+fn deleting_password_file_revokes_file_backed_entries_until_recreated() {
+    let path = temp_passwd_path("deleted-file");
+    let _ = fs::remove_file(&path);
+    fs::write(&path, "file-user:secret:realm\n").unwrap();
+    let mut store = AuthPasswdStore::load_htpasswd(&path).unwrap();
+    store.add_user("manual-user", "realm", "secret");
+
+    fs::remove_file(&path).unwrap();
+    assert!(store.reload_if_needed().unwrap());
+    assert!(store.get("file-user", "realm").is_none());
+    assert!(store.get("manual-user", "realm").is_some());
+
+    fs::write(&path, "file-user:secret:realm\n").unwrap();
+    assert!(store.reload_if_needed().unwrap());
+    assert!(store.get("file-user", "realm").is_some());
+    fs::remove_file(&path).unwrap();
+}
