@@ -284,6 +284,30 @@ fn ambiguous_proxy_nextnonce_is_not_applied_to_other_realms() {
 }
 
 #[test]
+fn alternative_server_realms_allow_one_credentialed_http_retry() {
+    let mut client = AuthClient::new();
+    assert!(client
+        .add_challenge(
+            &digest_challenge("realm-one", "nonce-one", Some("auth"), false),
+            false,
+        )
+        .unwrap());
+    assert!(client
+        .add_challenge(
+            &digest_challenge("realm-two", "nonce-two", Some("auth"), false),
+            false,
+        )
+        .unwrap());
+    client.add_credentials(AuthCredentials::new("Digest", "realm-two", "user", "pass"));
+    assert!(client.has_authorization());
+
+    let mut request = HttpMessage::request(HttpMethod::Get, "/protected").unwrap();
+    assert!(client.authenticate_http(&mut request).unwrap());
+    let authorization = http_authorization(&request, false);
+    assert_eq!(param(&authorization, "realm").as_deref(), Some("realm-two"));
+}
+
+#[test]
 fn server_and_proxy_realms_are_independent() {
     let server_challenge = parse_auth("Digest algorithm=MD5,nonce=\"same\",realm=\"[::1]\"");
     let proxy_challenge = parse_auth("Digest algorithm=MD5,nonce=\"same\",realm=\"\\\"realm\\\"\"");

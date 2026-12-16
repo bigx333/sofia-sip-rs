@@ -165,15 +165,33 @@ impl AuthClient {
         before - self.credentials.len()
     }
 
-    /// Returns true when every stored target/realm protection space has
-    /// credentials for at least one challenged scheme.
+    /// Returns true when the stored challenges can be answered.
+    ///
+    /// Server (`401`/WWW-Authenticate) realms are alternatives: credentials
+    /// for one offered protection space are enough. Proxy (`407`) realms are
+    /// treated as cumulative because they can belong to distinct proxies in
+    /// the path, so every offered proxy protection space needs credentials
+    /// for at least one challenged scheme.
     #[must_use]
     pub fn has_authorization(&self) -> bool {
-        !self.entries.is_empty()
-            && self
-                .entries
-                .iter()
-                .all(|entry| self.realm_has_credentials(entry.target, &entry.realm))
+        if self.entries.is_empty() {
+            return false;
+        }
+        let has_server_challenges = self
+            .entries
+            .iter()
+            .any(|entry| entry.target == AuthTarget::Server);
+        let server_ok = !has_server_challenges
+            || self.entries.iter().any(|entry| {
+                entry.target == AuthTarget::Server
+                    && self.realm_has_credentials(entry.target, &entry.realm)
+            });
+        let proxy_ok = self
+            .entries
+            .iter()
+            .filter(|entry| entry.target == AuthTarget::Proxy)
+            .all(|entry| self.realm_has_credentials(entry.target, &entry.realm));
+        server_ok && proxy_ok
     }
 
     fn realm_has_credentials(&self, target: AuthTarget, realm: &str) -> bool {
