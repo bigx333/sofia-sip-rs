@@ -293,10 +293,11 @@ fn local_bind_endpoint_for_server(
 }
 
 async fn create_client(args: &StuncArgs, server: SocketAddr) -> Result<StunClient, StuncError> {
-    Ok(
-        StunClient::bind_with_config(local_bind_endpoint_for_server(args, server)?, client_config(args))
-            .await?,
+    Ok(StunClient::bind_with_config(
+        local_bind_endpoint_for_server(args, server)?,
+        client_config(args),
     )
+    .await?)
 }
 
 async fn execute_against_server(
