@@ -414,7 +414,9 @@ fn proxy_uses_secure_transport(proxy: &Url) -> bool {
     proxy.scheme == UrlScheme::Sips
         || url_param(proxy.params.as_deref(), "transport")
             .flatten()
-            .is_some_and(|transport| transport.eq_ignore_ascii_case("tls"))
+            .is_some_and(|transport| {
+                transport.eq_ignore_ascii_case("tls") || transport.eq_ignore_ascii_case("wss")
+            })
 }
 
 fn validate_proxy_for_target(target: &Url, proxy: &Url) -> Result<(), SipOptionsError> {
@@ -662,6 +664,10 @@ mod tests {
         assert!(validate_proxy_for_target(&target, &plaintext).is_err());
         let tls = Url::parse("sip:proxy.example.com;transport=tls").unwrap();
         assert!(validate_proxy_for_target(&target, &tls).is_ok());
+        let wss = Url::parse("sip:proxy.example.com;transport=wss").unwrap();
+        assert!(validate_proxy_for_target(&target, &wss).is_ok());
+        let ws = Url::parse("sip:proxy.example.com;transport=ws").unwrap();
+        assert!(validate_proxy_for_target(&target, &ws).is_err());
         let sips = Url::parse("sips:proxy.example.com").unwrap();
         assert!(validate_proxy_for_target(&target, &sips).is_ok());
     }
