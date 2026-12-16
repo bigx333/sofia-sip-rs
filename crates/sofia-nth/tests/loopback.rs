@@ -388,6 +388,24 @@ async fn method_restricted_route_returns_405_with_allow() {
             .methods([HttpMethod::Get]),
         )
         .unwrap();
+    server
+        .add_site(
+            NthSite::new("/nested/", |_request: NthRequest| async move {
+                text_response(200, "nested-prefix")
+            })
+            .unwrap()
+            .methods([HttpMethod::Get]),
+        )
+        .unwrap();
+    server
+        .add_site(
+            NthSite::new("/nested/leaf", |_request: NthRequest| async move {
+                text_response(200, "nested-leaf")
+            })
+            .unwrap()
+            .methods([HttpMethod::Post]),
+        )
+        .unwrap();
     let client = NthClient::new(client_config());
     let base = format!("http://{}", server.local_addr());
 
@@ -402,6 +420,13 @@ async fn method_restricted_route_returns_405_with_allow() {
         .unwrap();
     assert_eq!(response.status(), Some(405));
     assert!(response.header(b"Allow").is_some());
+
+    let response = client.delete(format!("{base}/nested/leaf")).await.unwrap();
+    assert_eq!(response.status(), Some(405));
+    let allow = response.header(b"Allow").unwrap().encode();
+    let allow = String::from_utf8_lossy(&allow);
+    assert!(allow.contains("POST"), "Allow header was {allow:?}");
+    assert!(!allow.contains("GET"), "Allow header was {allow:?}");
 
     client.shutdown().await;
     server.shutdown().await;

@@ -626,27 +626,6 @@ fn trailing_slash_route_exists(
         .any(|route| host_matches(route, host) && route.prefix && route.path == directory)
 }
 
-fn allowed_methods_for_path(
-    routes: &[RouteRegistration],
-    host: Option<&str>,
-    path: &str,
-) -> Vec<HttpMethod> {
-    let mut methods = Vec::new();
-    for route in routes
-        .iter()
-        .filter(|route| host_matches(route, host) && path_matches(route, path))
-    {
-        if let Some(route_methods) = &route.methods {
-            for method in route_methods {
-                if !methods.contains(method) {
-                    methods.push(method.clone());
-                }
-            }
-        }
-    }
-    methods
-}
-
 fn connection_contains(message: &HttpMessage, token: &[u8]) -> bool {
     message
         .headers
@@ -895,11 +874,7 @@ async fn dispatch_request(
 
     if let Some(methods) = &route.methods {
         if !methods.contains(&request_line.method) {
-            let mut allowed = allowed_methods_for_path(&routes, host.as_deref(), &path);
-            if allowed.is_empty() {
-                allowed = methods.clone();
-            }
-            return Ok(method_not_allowed_response(&allowed));
+            return Ok(method_not_allowed_response(methods));
         }
     }
 
