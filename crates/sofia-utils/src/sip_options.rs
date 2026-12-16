@@ -417,14 +417,21 @@ fn validate_proxy_for_target(target: &Url, proxy: &Url) -> Result<(), SipOptions
     Ok(())
 }
 
-fn tls_needed(target: &Url, bind_names: &[TpName]) -> bool {
-    target.scheme == UrlScheme::Sips
-        || url_param(target.params.as_deref(), "transport")
+fn url_requires_tls(url: &Url) -> bool {
+    url.scheme == UrlScheme::Sips
+        || url_param(url.params.as_deref(), "transport")
             .flatten()
-            .is_some_and(|transport| transport.eq_ignore_ascii_case("tls"))
+            .is_some_and(|transport| {
+                transport.eq_ignore_ascii_case("tls") || transport.eq_ignore_ascii_case("wss")
+            })
+}
+
+fn tls_needed(target: &Url, proxy: Option<&Url>, bind_names: &[TpName]) -> bool {
+    url_requires_tls(target)
+        || proxy.is_some_and(url_requires_tls)
         || bind_names
             .iter()
-            .any(|name| name.protocol == TransportProtocol::Tls)
+            .any(|name| name.protocol.is_secure())
 }
 
 async fn wait_for_final_response(
@@ -504,6 +511,7 @@ pub async fn execute(request: &OptionsRequest) -> Result<SipOptionsOutput, SipOp
     let resolver = SresResolver::system().map_err(NtaError::from)?;
     let mut bind_names = bind_transport_names(&request.bind)?;
     narrow_generated_udp_wildcards(&mut bind_names, &resolver, &target_url, proxy.as_ref()).await;
+    let tls_required = tls_needed(&target_url, proxy.as_ref(), &bind_names);
     let mut config = NtaConfig {
         default_proxy: proxy,
         ..NtaConfig::default()
@@ -516,7 +524,7 @@ pub async fn execute(request: &OptionsRequest) -> Result<SipOptionsOutput, SipOp
             format!("sip-options (sofia-sip-rs {})", env!("CARGO_PKG_VERSION"))
         }));
 
-    if tls_needed(&target_url, &bind_names) {
+    if tls_required {
         let identity = SelfSignedTlsIdentity::loopback()?;
         config.transport = config
             .transport
@@ -659,6 +667,21 @@ mod tests {
         assert!(validate_proxy_for_target(&target, &ws).is_err());
         let sips = Url::parse("sips:proxy.example.com").unwrap();
         assert!(validate_proxy_for_target(&target, &sips).is_ok());
+    }
+
+    #[test]
+    fn secure_websocket_endpoints_require_tls_configuration() {
+        let target = Url::parse("sip:service@example.com").unwrap();
+        let wss_target = Url::parse("sip:service@example.com;transport=wss").unwrap();
+        let ws_proxy = Url::parse("sip:proxy.example.com;transport=ws").unwrap();
+        let wss_proxy = Url::parse("sip:proxy.example.com;transport=wss").unwrap();
+        let ws_bind = vec![TpName::from_url_str("sip:*;transport=ws").unwrap()];
+        let wss_bind = vec![TpName::from_url_str("sip:*;transport=wss").unwrap()];
+
+        assert!(!tls_needed(&target, Some(&ws_proxy), &ws_bind));
+        assert!(tls_needed(&wss_target, None, &ws_bind));
+        assert!(tls_needed(&target, Some(&wss_proxy), &ws_bind));
+        assert!(tls_needed(&target, None, &wss_bind));
     }
 
     #[test]
