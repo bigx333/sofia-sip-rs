@@ -242,7 +242,7 @@ impl Leg {
     pub fn client_route(&self, record_route: &[RouteEntry], target: Option<Url>) {
         let mut state = self.state.lock().expect("leg mutex poisoned");
         state.route_set = record_route.iter().rev().cloned().collect();
-        state.loose_route = state.route_set.first().map_or(true, route_is_loose);
+        state.loose_route = state.route_set.first().is_none_or(route_is_loose);
         if target.is_some() {
             state.remote_target = target;
         }
@@ -259,7 +259,7 @@ impl Leg {
     ) {
         let mut state = self.state.lock().expect("leg mutex poisoned");
         state.route_set = record_route.iter().rev().cloned().collect();
-        state.loose_route = state.route_set.first().map_or(true, route_is_loose);
+        state.loose_route = state.route_set.first().is_none_or(route_is_loose);
         if let Some(target) = target {
             if target_update_is_fresh(state.target_update_cseq, cseq) {
                 state.remote_target = Some(target);
@@ -276,7 +276,7 @@ impl Leg {
     pub fn server_route(&self, record_route: &[RouteEntry], target: Option<Url>) {
         let mut state = self.state.lock().expect("leg mutex poisoned");
         state.route_set = record_route.to_vec();
-        state.loose_route = state.route_set.first().map_or(true, route_is_loose);
+        state.loose_route = state.route_set.first().is_none_or(route_is_loose);
         if target.is_some() {
             state.remote_target = target;
         }
@@ -296,7 +296,7 @@ impl Leg {
             .lock()
             .expect("leg mutex poisoned")
             .remote_cseq
-            .map_or(true, |old| cseq > old)
+            .is_none_or(|old| cseq > old)
     }
 
     /// Builds a complete in-dialog request, including From, To, Call-ID,
@@ -561,7 +561,7 @@ impl LegTable {
                 let method_matches = state
                     .match_method
                     .as_ref()
-                    .map_or(true, |expected| Some(expected) == method.as_ref());
+                    .is_none_or(|expected| Some(expected) == method.as_ref());
                 url_matches && method_matches
             })
             .cloned()

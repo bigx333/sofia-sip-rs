@@ -666,12 +666,12 @@ fn parse_repeat(text: &str, strict: bool) -> Result<SdpRepeat, String> {
 
 fn parse_zone(text: &str, strict: bool) -> Result<SdpZone, String> {
     let fields = typed_time_fields(text, strict).ok_or_else(|| "invalid timezone".to_owned())?;
-    if fields.len() < 2 || fields.len() % 2 != 0 {
+    if fields.len() < 2 || !fields.len().is_multiple_of(2) {
         return Err("invalid timezone".to_owned());
     }
 
     let mut adjustments = Vec::with_capacity(fields.len() / 2);
-    for pair in fields.chunks_exact(2) {
+    for pair in fields.as_chunks::<2>().0 {
         let at =
             parse_unsigned_decimal(pair[0], strict).ok_or_else(|| "invalid timezone".to_owned())?;
         let offset =

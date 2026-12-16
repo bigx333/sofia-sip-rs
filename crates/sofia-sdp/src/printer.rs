@@ -319,19 +319,19 @@ fn render_zone(output: &mut String, zone: &SdpZone) {
 }
 
 fn push_typed_time(output: &mut String, time: u64) {
-    if time % 60 != 0 || time == 0 {
+    if !time.is_multiple_of(60) || time == 0 {
         output.write_fmt_arguments(format_args!("{time}"));
         return;
     }
 
     let minutes = time / 60;
-    if minutes % 60 != 0 {
+    if !minutes.is_multiple_of(60) {
         output.write_fmt_arguments(format_args!("{minutes}m"));
         return;
     }
 
     let hours = minutes / 60;
-    if hours % 24 != 0 {
+    if !hours.is_multiple_of(24) {
         output.write_fmt_arguments(format_args!("{hours}h"));
         return;
     }

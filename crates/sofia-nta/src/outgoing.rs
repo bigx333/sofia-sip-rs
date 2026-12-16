@@ -516,12 +516,12 @@ impl ClientActor {
             } else {
                 TimerAction::TransactionTimeout
             };
-            if next.map_or(true, |(existing, _)| deadline < existing) {
+            if next.is_none_or(|(existing, _)| deadline < existing) {
                 next = Some((deadline, action));
             }
         }
         if let Some(deadline) = self.completion_deadline {
-            if next.map_or(true, |(existing, _)| deadline < existing) {
+            if next.is_none_or(|(existing, _)| deadline < existing) {
                 next = Some((deadline, TimerAction::Complete));
             }
         }

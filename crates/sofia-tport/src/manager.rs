@@ -230,7 +230,7 @@ impl TportManager {
                         && target
                             .ident
                             .as_ref()
-                            .map_or(true, |ident| managed.ident.as_ref() == Some(ident))
+                            .is_none_or(|ident| managed.ident.as_ref() == Some(ident))
                 })
                 .map(|managed| managed.transport.clone())
         };

@@ -20,7 +20,8 @@ pub fn encoded_len(input_len: usize) -> usize {
 pub fn encode(data: &[u8]) -> String {
     let mut output = String::with_capacity(encoded_len(data.len()));
 
-    for chunk in data.chunks_exact(3) {
+    let (chunks, remainder) = data.as_chunks::<3>();
+    for chunk in chunks {
         let word = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
         output.push(ALPHABET[(word >> 18) as usize & 0x3f] as char);
         output.push(ALPHABET[(word >> 12) as usize & 0x3f] as char);
@@ -28,7 +29,6 @@ pub fn encode(data: &[u8]) -> String {
         output.push(ALPHABET[word as usize & 0x3f] as char);
     }
 
-    let remainder = data.chunks_exact(3).remainder();
     if !remainder.is_empty() {
         let first = u32::from(remainder[0]);
         let second = remainder.get(1).copied().map_or(0, u32::from);

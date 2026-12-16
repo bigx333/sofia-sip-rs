@@ -37,7 +37,7 @@ fn month_number(token: &[u8]) -> Option<u8> {
 }
 
 fn is_leap_year(year: u32) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
 fn month_len(year: u32, month: u8) -> u8 {
@@ -379,7 +379,7 @@ pub fn msg_date_e(date: u64) -> Vec<u8> {
     let year = low;
 
     let mut remaining_days = absolute_day - year_days(year);
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     let mut month_index = 0usize;
     let mut days_in_month = 31u64;
     while remaining_days >= days_in_month {

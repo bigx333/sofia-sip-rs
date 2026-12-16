@@ -13,12 +13,12 @@
 | `sofia-bnf` | None |
 | `sofia-url` | `sofia-bnf`, `sofia-su` |
 | `sofia-soa` | `sofia-bnf`, `sofia-sdp`, `sofia-su` |
-| `sofia-sresolv` | `sofia-su`, `sofia-url` |
+| `sofia-sresolv` | `sofia-su` |
 | `sofia-msg` | `sofia-bnf`, `sofia-su`, `sofia-url` |
 | `sofia-stun` | `sofia-sresolv`, `sofia-su` |
 | `sofia-sip` | `sofia-bnf`, `sofia-msg`, `sofia-su`, `sofia-url` |
 | `sofia-http` | `sofia-bnf`, `sofia-msg`, `sofia-su`, `sofia-url` |
-| `sofia-tport` | `sofia-http`, `sofia-msg`, `sofia-stun`, `sofia-su`, `sofia-url` |
+| `sofia-tport` | `sofia-msg`, `sofia-stun`, `sofia-su`, `sofia-url` |
 | `sofia-nta` | `sofia-bnf`, `sofia-msg`, `sofia-sip`, `sofia-sresolv`, `sofia-su`, `sofia-tport`, `sofia-url` |
 | `sofia-nth` | `sofia-http`, `sofia-msg`, `sofia-su`, `sofia-tport`, `sofia-url` |
 | `sofia-nea` | `sofia-msg`, `sofia-nta`, `sofia-sip`, `sofia-su`, `sofia-url` |

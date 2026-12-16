@@ -593,7 +593,7 @@ impl StunMessage {
         transaction_id.copy_from_slice(&input[4..20]);
         let transaction_id = StunTransactionId::from_bytes(transaction_id);
         let modern_padding = transaction_id.has_magic_cookie();
-        if modern_padding && message_len % 4 != 0 {
+        if modern_padding && !message_len.is_multiple_of(4) {
             return Err(StunError::decode(
                 "STUN message length is not 32-bit aligned",
             ));
@@ -665,7 +665,7 @@ pub(crate) fn packet_end_checks(input: &[u8]) -> Result<usize> {
     }
     let message_len = usize::from(u16::from_be_bytes([input[2], input[3]]));
     let modern_padding = input[4..8] == MAGIC_COOKIE.to_be_bytes();
-    if modern_padding && message_len % 4 != 0 {
+    if modern_padding && !message_len.is_multiple_of(4) {
         return Err(StunError::decode(
             "STUN message length is not 32-bit aligned",
         ));
@@ -940,18 +940,20 @@ fn decode_attribute(
         ATTR_ERROR_CODE => decode_error_code(value, transaction_id.has_magic_cookie())
             .map(StunAttribute::ErrorCode),
         ATTR_UNKNOWN_ATTRIBUTES => {
-            if value.len() % 2 != 0 {
+            if !value.len().is_multiple_of(2) {
                 return Err(StunError::decode(
                     "UNKNOWN-ATTRIBUTES length is not a multiple of 2",
                 ));
             }
             let mut types: Vec<u16> = value
-                .chunks_exact(2)
-                .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|chunk| u16::from_be_bytes(*chunk))
                 .collect();
             if !transaction_id.has_magic_cookie()
                 && types.len() >= 2
-                && types.len() % 2 == 0
+                && types.len().is_multiple_of(2)
                 && types.last() == types.get(types.len() - 2)
             {
                 types.pop();
@@ -1094,7 +1096,7 @@ pub fn stun_message_length(data: &[u8]) -> Option<usize> {
     let message_type = u16::from_be_bytes([data[0], data[1]]);
     let body_len = usize::from(u16::from_be_bytes([data[2], data[3]]));
     let modern_cookie = data[4..8] == MAGIC_COOKIE.to_be_bytes();
-    if modern_cookie && body_len % 4 != 0 {
+    if modern_cookie && !body_len.is_multiple_of(4) {
         return None;
     }
     let total = HEADER_BYTES.checked_add(body_len)?;

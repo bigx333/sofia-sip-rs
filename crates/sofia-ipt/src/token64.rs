@@ -53,9 +53,9 @@ pub fn encode_canonical(data: &[u8]) -> String {
 
 fn encode_with_packing(data: &[u8], packing: Packing) -> String {
     let mut output = String::with_capacity(encoded_len(data.len()));
-    let mut chunks = data.chunks_exact(3);
+    let (chunks, remainder) = data.as_chunks::<3>();
 
-    for chunk in &mut chunks {
+    for chunk in chunks {
         let h0 = u32::from(chunk[0]);
         let h1 = u32::from(chunk[1]);
         let h2 = u32::from(chunk[2]);
@@ -71,7 +71,6 @@ fn encode_with_packing(data: &[u8], packing: Packing) -> String {
         output.push(ALPHABET[(h2 & 0x3f) as usize] as char);
     }
 
-    let remainder = chunks.remainder();
     if !remainder.is_empty() {
         let h0 = u32::from(remainder[0]);
         let h1 = remainder.get(1).copied().map_or(0, u32::from);

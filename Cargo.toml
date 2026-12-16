@@ -25,7 +25,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.78"
+rust-version = "1.88"
 license = "LGPL-2.1-or-later"
 version = "0.1.0"
 
@@ -50,22 +50,14 @@ sofia-nea = { path = "crates/sofia-nea", version = "0.1.0" }
 sofia-iptsec = { path = "crates/sofia-iptsec", version = "0.1.0" }
 sofia-nua = { path = "crates/sofia-nua", version = "0.1.0" }
 sofia-sip-ua = { path = "crates/sofia-sip-ua", version = "0.1.0" }
-sofia-utils = { path = "crates/sofia-utils", version = "0.1.0" }
 
-# Error handling, serialization, and time
+# Error handling
 thiserror = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-chrono = "0.4"
 
 # Buffers, parsing, and collections
 bytes = "1"
-memchr = "2"
-percent-encoding = "2.3"
-indexmap = "2"
 bitflags = "2"
 hex = "0.4"
-base64 = "0.22"
 
 # Async runtime, networking, and observability
 tokio = { version = "1", features = ["full"] }
@@ -73,9 +65,8 @@ futures-util = "0.3"
 socket2 = "0.5"
 tracing = "0.1"
 
-# Randomness and identifiers
+# Randomness
 rand = "0.8"
-uuid = { version = "1", features = ["v4"] }
 
 # Cryptography and TLS
 md-5 = "0.10"
