@@ -707,9 +707,25 @@ fn finalize_response(
     let close = force_close || response_close || matches!(request_version, HttpVersion::Http09);
     let bodyless = response_is_bodyless(request_method, status);
     let body_len = message.body.len();
+    let framing_forbidden = status < 200 || status == 204;
+
+    if framing_forbidden {
+        message.headers.retain(|header| {
+            !matches!(
+                header,
+                HttpHeader::ContentLength(_) | HttpHeader::TransferEncoding(_)
+            )
+        });
+        message.framing = BodyFraming::None;
+    } else if status == 304 {
+        message
+            .headers
+            .retain(|header| !matches!(header, HttpHeader::TransferEncoding(_)));
+    }
 
     if bodyless {
-        if message.content_length().is_none()
+        if !framing_forbidden
+            && message.content_length().is_none()
             && message.transfer_encoding().is_none()
             && body_len != 0
         {

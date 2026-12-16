@@ -160,6 +160,8 @@ async fn exercise_methods_bodies_and_chunking(client: &NthClient, base: &str) {
     let response = client.get(format!("{base}/status/204")).await.unwrap();
     assert_eq!(response.status(), Some(204));
     assert!(response.body().is_empty());
+    assert!(response.header(b"Content-Length").is_none());
+    assert!(response.header(b"Transfer-Encoding").is_none());
 
     let response = client.get(format!("{base}/missing")).await.unwrap();
     assert_eq!(response.status(), Some(404));
