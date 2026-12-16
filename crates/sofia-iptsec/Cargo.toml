@@ -8,11 +8,16 @@ license.workspace = true
 publish = false
 
 [dependencies]
+hex = { workspace = true }
+hmac = { workspace = true }
+md-5 = { workspace = true }
+rand = { workspace = true }
+sha2 = { workspace = true }
 sofia-bnf = { workspace = true }
 sofia-http = { workspace = true }
 sofia-ipt = { workspace = true }
 sofia-msg = { workspace = true }
-sofia-nta = { workspace = true }
 sofia-sip = { workspace = true }
 sofia-su = { workspace = true }
 sofia-url = { workspace = true }
+thiserror = { workspace = true }
