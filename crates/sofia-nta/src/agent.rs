@@ -606,7 +606,11 @@ impl NtaAgent {
             // In-dialog INVITEs depend on the leg's established route set and
             // remote target. A response to a target refresh need not repeat
             // Record-Route/Contact, so constructing a fresh leg here would
-            // forget the path already learned for the dialog.
+            // forget the path already learned for the dialog. Apply the
+            // response's target refresh before sending the ACK: the ACK is a
+            // new in-dialog request and must use the refreshed destination.
+            let dialog_creating = request.to().and_then(|to| to.tag.as_ref()).is_none();
+            apply_response_dialog_routing(&existing, response, dialog_creating);
             existing
         } else {
             let leg = Leg::new_dialog(local, remote, call_id);

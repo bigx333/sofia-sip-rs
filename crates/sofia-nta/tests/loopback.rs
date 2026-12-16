@@ -1379,6 +1379,52 @@ async fn send_ack_reuses_registered_dialog_route_set() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_ack_uses_refreshed_contact_for_registered_dialog() {
+    let mut observer_config = test_config();
+    observer_config.stateless = true;
+    let (observer, observer_addr) =
+        agent_with_config(TransportProtocol::Udp, observer_config).await;
+    let (client, _) = udp_agent().await;
+
+    let old_target = "sip:bob@192.0.2.1;transport=udp".to_owned();
+    let leg = Leg::new_dialog(
+        addr("<sip:alice@example.com>;tag=local"),
+        addr("<sip:bob@example.com>;tag=remote"),
+        b"ack-target-refresh".to_vec(),
+    );
+    leg.client_route(&[], Some(sofia_url::Url::parse(&old_target).unwrap()));
+    client.insert_leg(leg);
+
+    let mut invite = request(SipMethod::Invite, old_target, "ack-target-refresh", 9);
+    invite.set_typed_header(
+        "From",
+        SipHeaderValue::From(addr("<sip:alice@example.com>;tag=local")),
+    );
+    invite.set_typed_header(
+        "To",
+        SipHeaderValue::To(addr("<sip:bob@example.com>;tag=remote")),
+    );
+    invite.set_typed_header(
+        "Via",
+        SipHeaderValue::Via(
+            Via::parse_list(b"SIP/2.0/UDP client.example;branch=z9hG4bKinvite").unwrap(),
+        ),
+    );
+    let mut response =
+        sofia_nta::stateless::build_response(&invite, 200, None, None, Some("remote")).unwrap();
+    let contacts =
+        Contact::parse_list(format!("<sip:bob@{observer_addr};transport=udp>").as_bytes()).unwrap();
+    response.set_typed_header("Contact", SipHeaderValue::Contact(contacts));
+
+    client.send_ack(&invite, &response).await.unwrap();
+    let ack = next_stateless_request(&observer).await;
+    assert_eq!(ack.cseq().unwrap().method, SipMethod::Ack);
+
+    observer.shutdown().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn final_response_without_record_route_replaces_early_routes() {
     let (server, server_addr) = udp_agent().await;
     let (client, _) = udp_agent().await;
