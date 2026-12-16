@@ -192,11 +192,100 @@ pub fn sip_dig_command() -> Command {
         )
 }
 
-fn indices(matches: &clap::ArgMatches, id: &str) -> Vec<usize> {
-    matches
-        .indices_of(id)
-        .map(|values| values.collect())
-        .unwrap_or_default()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CliOptionEvent {
+    Transport(SipTransport),
+    Naptr,
+    Srv,
+    Ipv4,
+    Ipv6,
+}
+
+fn scan_cli_option_events(
+    arguments: &[std::ffi::OsString],
+) -> Result<Vec<CliOptionEvent>, String> {
+    let mut events = Vec::new();
+    let mut positional_only = false;
+    let mut index = 1;
+    while index < arguments.len() {
+        let argument = arguments[index].to_string_lossy();
+        if positional_only {
+            index += 1;
+            continue;
+        }
+        if argument == "--" {
+            positional_only = true;
+            index += 1;
+            continue;
+        }
+
+        if let Some(long) = argument.strip_prefix("--") {
+            let (name, inline_value) = long
+                .split_once('=')
+                .map_or((long, None), |(name, value)| (name, Some(value)));
+            match name {
+                "udp" => events.push(CliOptionEvent::Transport(SipTransport::Udp)),
+                "tcp" => events.push(CliOptionEvent::Transport(SipTransport::Tcp)),
+                "tls" => events.push(CliOptionEvent::Transport(SipTransport::Tls)),
+                "naptr" => events.push(CliOptionEvent::Naptr),
+                "srv" => events.push(CliOptionEvent::Srv),
+                "transport" => {
+                    let value = if let Some(value) = inline_value {
+                        value.to_owned()
+                    } else {
+                        index += 1;
+                        if index >= arguments.len() {
+                            break;
+                        }
+                        arguments[index].to_string_lossy().into_owned()
+                    };
+                    events.push(CliOptionEvent::Transport(parse_transport_name(&value)?));
+                }
+                "dns" if inline_value.is_none() => {
+                    // Skip the separate nameserver value so a leading dash in
+                    // it is never mistaken for another option.
+                    index += 1;
+                }
+                _ => {}
+            }
+            index += 1;
+            continue;
+        }
+
+        if argument.starts_with('-') && argument.len() > 1 {
+            let cluster = &argument[1..];
+            let mut offset = 0;
+            for character in cluster.chars() {
+                match character {
+                    'n' => events.push(CliOptionEvent::Naptr),
+                    's' => events.push(CliOptionEvent::Srv),
+                    '4' => events.push(CliOptionEvent::Ipv4),
+                    '6' => events.push(CliOptionEvent::Ipv6),
+                    'p' => {
+                        let remainder = &cluster[offset + character.len_utf8()..];
+                        let value = if remainder.is_empty() {
+                            index += 1;
+                            if index >= arguments.len() {
+                                break;
+                            }
+                            arguments[index].to_string_lossy().into_owned()
+                        } else {
+                            remainder
+                                .strip_prefix('=')
+                                .unwrap_or(remainder)
+                                .to_owned()
+                        };
+                        events.push(CliOptionEvent::Transport(parse_transport_name(&value)?));
+                        break;
+                    }
+                    _ => {}
+                }
+                offset += character.len_utf8();
+            }
+        }
+        index += 1;
+    }
+    Ok(events)
 }
 
 /// Parses command-line arguments into [`SipDigOptions`].
@@ -206,51 +295,26 @@ where
     T: Into<std::ffi::OsString> + Clone,
 {
     let arguments: Vec<std::ffi::OsString> = arguments.into_iter().map(Into::into).collect();
-    let positions = |flags: &[&str]| {
-        arguments
-            .iter()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, argument)| {
-                let argument = argument.to_string_lossy();
-                flags.iter().any(|flag| argument == *flag)
-            })
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>()
-    };
     let matches = sip_dig_command().try_get_matches_from(arguments.clone())?;
     let validation =
         |message: String| clap::Error::raw(clap::error::ErrorKind::ValueValidation, message);
 
-    let mut transports = Vec::<(usize, SipTransport)>::new();
-    for (flag, transport) in [
-        ("--udp", SipTransport::Udp),
-        ("--tcp", SipTransport::Tcp),
-        ("--tls", SipTransport::Tls),
-    ] {
-        for index in positions(&[flag]) {
-            transports.push((index, transport));
-        }
-    }
-
-    if let Some(values) = matches.get_many::<String>("protocol") {
-        let value_indices = indices(&matches, "protocol");
-        for (position, value) in values.enumerate() {
-            let transport = parse_transport_name(value).map_err(validation)?;
-            let index = value_indices.get(position).copied().unwrap_or(usize::MAX);
-            transports.push((index, transport));
-        }
-    }
-    transports.sort_by_key(|(index, _)| *index);
+    let events = scan_cli_option_events(&arguments).map_err(validation)?;
     let mut ordered_transports = Vec::new();
-    for (_, transport) in transports {
-        if !ordered_transports.contains(&transport) {
-            ordered_transports.push(transport);
+    for event in &events {
+        if let CliOptionEvent::Transport(transport) = event {
+            if !ordered_transports.contains(transport) {
+                ordered_transports.push(*transport);
+            }
         }
     }
 
-    let naptr_index = positions(&["--naptr", "-n"]).into_iter().max();
-    let srv_index = positions(&["--srv", "-s"]).into_iter().max();
+    let naptr_index = events
+        .iter()
+        .rposition(|event| matches!(event, CliOptionEvent::Naptr));
+    let srv_index = events
+        .iter()
+        .rposition(|event| matches!(event, CliOptionEvent::Srv));
     let (naptr, srv) = match (naptr_index, srv_index) {
         (Some(naptr), Some(srv)) if naptr > srv => (true, false),
         (Some(_), Some(_)) => (false, true),
@@ -259,8 +323,12 @@ where
         (None, None) => (true, true),
     };
 
-    let ipv4_index = positions(&["-4"]).into_iter().max();
-    let ipv6_index = positions(&["-6"]).into_iter().max();
+    let ipv4_index = events
+        .iter()
+        .rposition(|event| matches!(event, CliOptionEvent::Ipv4));
+    let ipv6_index = events
+        .iter()
+        .rposition(|event| matches!(event, CliOptionEvent::Ipv6));
     let family = match (ipv4_index, ipv6_index) {
         (Some(ipv4), Some(ipv6)) if ipv4 > ipv6 => AddressFamily::Ipv4Only,
         (Some(_), Some(_)) => AddressFamily::Ipv6Only,
@@ -831,6 +899,40 @@ mod tests {
         assert_eq!(
             options.transports,
             vec![SipTransport::Tls, SipTransport::Tcp, SipTransport::Udp]
+        );
+    }
+
+    #[test]
+    fn combined_short_flags_and_transport_values_keep_command_order() {
+        let combined = parse(["sip-dig", "-n6", "sip:example.com"]);
+        assert!(combined.naptr);
+        assert!(!combined.srv);
+        assert_eq!(combined.family, AddressFamily::Ipv6Only);
+
+        let transport_first = parse([
+            "sip-dig",
+            "--transport=tcp",
+            "--udp",
+            "sip:example.com",
+        ]);
+        assert_eq!(
+            transport_first.transports,
+            vec![SipTransport::Tcp, SipTransport::Udp]
+        );
+        let udp_first = parse([
+            "sip-dig",
+            "--udp",
+            "--transport=tcp",
+            "sip:example.com",
+        ]);
+        assert_eq!(
+            udp_first.transports,
+            vec![SipTransport::Udp, SipTransport::Tcp]
+        );
+        let clustered = parse(["sip-dig", "-ptls", "--udp", "sip:example.com"]);
+        assert_eq!(
+            clustered.transports,
+            vec![SipTransport::Tls, SipTransport::Udp]
         );
     }
 
