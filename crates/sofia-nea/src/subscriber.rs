@@ -1080,6 +1080,14 @@ async fn send_subscribe(
                 "terminated subscriptions cannot be refreshed".to_owned(),
             ));
         }
+        if kind != SubscribeKind::Unsubscribe {
+            // Reset transaction-correlated NOTIFY tracking before the request
+            // can reach the wire. NTA starts the transaction actor before
+            // send_request returns, so resetting afterwards can erase a fast
+            // early NOTIFY on loopback or tightly coupled proxies.
+            state.notify_received = false;
+            state.expires_from_notify = false;
+        }
         state.outstanding = Some(kind);
     }
 
@@ -1093,18 +1101,12 @@ async fn send_subscribe(
     };
     match inner.agent.send_request(request).await {
         Ok(outgoing) => {
-            {
-                let mut state = subscription
+            if let Some(expires) = expires {
+                subscription
                     .state
                     .lock()
-                    .expect("subscription mutex poisoned");
-                if kind != SubscribeKind::Unsubscribe {
-                    state.notify_received = false;
-                    state.expires_from_notify = false;
-                }
-                if let Some(expires) = expires {
-                    state.desired_expires = expires;
-                }
+                    .expect("subscription mutex poisoned")
+                    .desired_expires = expires;
             }
             trace!(subscription = subscription.id, ?kind, "sent SUBSCRIBE");
             tokio::spawn(monitor_subscribe_response(
