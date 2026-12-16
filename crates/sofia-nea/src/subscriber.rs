@@ -1205,8 +1205,13 @@ async fn monitor_subscribe_response(
                 .contacts()
                 .first()
                 .map(|contact| contact.url.clone());
-            if !record_routes.is_empty() || target.is_some() {
+            if !record_routes.is_empty() {
                 leg.client_route(&record_routes, target);
+            } else if let Some(contact) = response.contacts().first() {
+                // Responses to in-dialog refreshes normally omit Record-Route.
+                // Preserve the established route set while still accepting a
+                // target refresh from Contact.
+                leg.set_remote_target(contact);
             }
 
             let mut state = subscription

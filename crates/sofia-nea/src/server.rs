@@ -1123,8 +1123,13 @@ async fn process_refresh(
         .contacts()
         .first()
         .map(|contact| contact.url.clone());
-    if !record_routes.is_empty() || target.is_some() {
+    if !record_routes.is_empty() {
         subscriber.leg.server_route(&record_routes, target);
+    } else if let Some(contact) = request.contacts().first() {
+        // In-dialog requests normally carry Contact but not Record-Route.
+        // That refreshes the remote target without erasing the route set
+        // established when the dialog was created.
+        subscriber.leg.set_remote_target(contact);
     }
     {
         let mut metadata = subscriber
