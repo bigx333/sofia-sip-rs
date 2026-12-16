@@ -250,27 +250,35 @@ impl AuthClient {
         }
     }
 
-    /// Feeds an `Authentication-Info` parameter list into matching authenticators.
+    /// Feeds an `Authentication-Info` parameter list into the matching authenticator.
     ///
-    /// Only the RFC 2617 `nextnonce` parameter is consumed. The return value is
-    /// the number of challenge entries updated.
+    /// Only the RFC 2617 `nextnonce` parameter is consumed. Because that
+    /// parameter does not identify a protection realm, it is applied only when
+    /// exactly one Digest challenge exists for the server/proxy target;
+    /// otherwise there is no safe way to tell which realm it belongs to. The
+    /// return value is the number of challenge entries updated.
     pub fn add_authentication_info(&mut self, params: &[MsgParam], proxy: bool) -> usize {
         let Some(nextnonce) = param_value(params, "nextnonce") else {
             return 0;
         };
         let target = AuthTarget::from_proxy(proxy);
-        let mut updated = 0;
-        for entry in &mut self.entries {
-            if entry.target != target {
-                continue;
-            }
-            if let Some(digest) = &mut entry.digest {
-                digest.nonce = Some(nextnonce.clone());
-                entry.nonce_count = 0;
-                updated += 1;
-            }
+        let matching = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                (entry.target == target && entry.digest.is_some()).then_some(index)
+            })
+            .collect::<Vec<_>>();
+        let [index] = matching.as_slice() else {
+            return 0;
+        };
+        let entry = &mut self.entries[*index];
+        if let Some(digest) = &mut entry.digest {
+            digest.nonce = Some(nextnonce);
+            entry.nonce_count = 0;
         }
-        updated
+        1
     }
 
     fn add_challenge_or_skip_unsupported(

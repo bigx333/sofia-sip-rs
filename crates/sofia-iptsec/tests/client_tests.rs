@@ -250,6 +250,40 @@ fn alternative_schemes_in_same_realm_use_the_credentialed_scheme() {
 }
 
 #[test]
+fn ambiguous_proxy_nextnonce_is_not_applied_to_other_realms() {
+    let mut client = AuthClient::new();
+    assert!(client
+        .add_challenge(
+            &digest_challenge("proxy-a", "nonce-a", Some("auth"), false),
+            true,
+        )
+        .unwrap());
+    assert!(client
+        .add_challenge(
+            &digest_challenge("proxy-b", "nonce-b", Some("auth"), false),
+            true,
+        )
+        .unwrap());
+    client.add_credentials(AuthCredentials::new("Digest", "proxy-a", "user", "pass"));
+    client.add_credentials(AuthCredentials::new("Digest", "proxy-b", "user", "pass"));
+
+    let info = vec![b"nextnonce=\"shared-nonce\"".to_vec()];
+    assert_eq!(client.add_authentication_info(&info, true), 0);
+
+    let mut request = SipMessage::request_str(SipMethod::Register, "sip:example").unwrap();
+    assert!(client.authenticate_sip(&mut request).unwrap());
+    let nonces = request
+        .headers
+        .iter()
+        .filter_map(|header| match &header.value {
+            SipHeaderValue::ProxyAuthorization(auth) => param(auth, "nonce"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(nonces, vec!["nonce-a".to_owned(), "nonce-b".to_owned()]);
+}
+
+#[test]
 fn server_and_proxy_realms_are_independent() {
     let server_challenge = parse_auth("Digest algorithm=MD5,nonce=\"same\",realm=\"[::1]\"");
     let proxy_challenge = parse_auth("Digest algorithm=MD5,nonce=\"same\",realm=\"\\\"realm\\\"\"");
