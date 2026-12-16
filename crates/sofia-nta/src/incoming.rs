@@ -14,7 +14,7 @@ use tracing::{debug, trace, warn};
 use crate::agent::{AgentCore, NtaEvent};
 use crate::branch::{optional_uri_equal, LegacyTransactionKey, TransactionMatchKey};
 use crate::error::{NtaError, Result};
-use crate::stateless::{build_response, response_destination};
+use crate::stateless::{build_response, resolve_response_destination};
 use crate::types::MessageTransport;
 
 /// RFC 3261 server-transaction state.
@@ -215,9 +215,16 @@ impl ServerTransaction {
                     && core.config.tls_rport))
     }
 
-    fn response_target(&self) -> Result<TpName> {
-        let (host, port) = response_destination(&self.request, &self.transport, self.honor_rport())
-            .ok_or(NtaError::MissingHeader("Via"))?;
+    async fn response_target(&self) -> Result<TpName> {
+        let core = self.core.upgrade().ok_or(NtaError::Closed)?;
+        let (host, port) = resolve_response_destination(
+            &core.resolver,
+            &self.request,
+            &self.transport,
+            self.honor_rport(),
+        )
+        .await
+        .ok_or(NtaError::MissingHeader("Via"))?;
         Ok(TpName::new(self.transport.protocol, host, Some(port)))
     }
 
@@ -228,7 +235,7 @@ impl ServerTransaction {
         let mut encoded_response = response.clone();
         encoded_response.prepare();
         let bytes = encoded_response.encode_prepared();
-        let target = self.response_target()?;
+        let target = self.response_target().await?;
         trace!(
             transaction = self.id,
             %target,

@@ -25,8 +25,8 @@ use crate::outgoing::{
     build_cancel, ClientTransaction, ClientTransactionState, OutgoingHandle, OutgoingTable,
 };
 use crate::stateless::{
-    annotate_top_via, build_response, make_via, prepare_forwarded_request, response_destination,
-    strip_top_via, stripped_response_destination_with_rport,
+    annotate_top_via, build_response, make_via, prepare_forwarded_request,
+    resolve_response_destination, resolve_stripped_response_destination, strip_top_via,
 };
 use crate::types::{MessageTransport, OutboundTarget};
 
@@ -792,9 +792,14 @@ impl NtaAgent {
                 && (protocol.is_datagram()
                     || (protocol == TransportProtocol::Tcp && self.core.config.tcp_rport)
                     || (protocol == TransportProtocol::Tls && self.core.config.tls_rport));
-            let (host, port) =
-                stripped_response_destination_with_rport(&forwarded, protocol, honor_rport)
-                    .ok_or(NtaError::MissingHeader("Via"))?;
+            let (host, port) = resolve_stripped_response_destination(
+                &self.core.resolver,
+                &forwarded,
+                protocol,
+                honor_rport,
+            )
+            .await
+            .ok_or(NtaError::MissingHeader("Via"))?;
             forwarded.prepare();
             return self
                 .core
@@ -843,8 +848,10 @@ impl NtaAgent {
             && (transport.protocol.is_datagram()
                 || (transport.protocol == TransportProtocol::Tcp && self.core.config.tcp_rport)
                 || (transport.protocol == TransportProtocol::Tls && self.core.config.tls_rport));
-        let (host, port) = response_destination(request, &transport, honor_rport)
-            .ok_or(NtaError::MissingHeader("Via"))?;
+        let (host, port) =
+            resolve_response_destination(&self.core.resolver, request, &transport, honor_rport)
+                .await
+                .ok_or(NtaError::MissingHeader("Via"))?;
         let mut response = response;
         response.prepare();
         self.core
@@ -1513,8 +1520,10 @@ async fn send_built_response(
         && (transport.protocol.is_datagram()
             || (transport.protocol == TransportProtocol::Tcp && core.config.tcp_rport)
             || (transport.protocol == TransportProtocol::Tls && core.config.tls_rport));
-    let (host, port) = response_destination(request, &transport, honor_rport)
-        .ok_or(NtaError::MissingHeader("Via"))?;
+    let (host, port) =
+        resolve_response_destination(&core.resolver, request, &transport, honor_rport)
+            .await
+            .ok_or(NtaError::MissingHeader("Via"))?;
     let mut response = response;
     response.prepare();
     core.tports

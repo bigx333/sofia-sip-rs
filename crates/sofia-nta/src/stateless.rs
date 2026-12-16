@@ -4,6 +4,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use sofia_msg::{msg_params_find, ContentLength, MsgParam};
 use sofia_sip::{SipHeader, SipHeaderValue, SipMessage, Via};
+use sofia_sresolv::SresSipResolver;
 use sofia_tport::TransportProtocol;
 
 use crate::error::{NtaError, Result};
@@ -184,6 +185,75 @@ fn trusted_maddr(via: &sofia_sip::Via) -> Option<&[u8]> {
         .filter(|maddr| is_multicast_host(maddr))
 }
 
+fn via_port(via: &Via, protocol: TransportProtocol) -> u16 {
+    via.port
+        .as_deref()
+        .and_then(|port| std::str::from_utf8(port).ok())
+        .and_then(|port| port.parse::<u16>().ok())
+        .unwrap_or_else(|| protocol.default_port())
+}
+
+async fn resolve_trusted_maddr(
+    resolver: &SresSipResolver,
+    via: &Via,
+    protocol: TransportProtocol,
+) -> Option<String> {
+    let host = canonical_host_text(via.maddr.as_deref()?);
+    if let Ok(address) = host.parse::<IpAddr>() {
+        return address.is_multicast().then(|| address.to_string());
+    }
+    if protocol != TransportProtocol::Udp {
+        // Multicast response routing is only meaningful for datagrams.
+        return None;
+    }
+
+    // A DNS name is trusted only after resolving it to a concrete multicast
+    // address. That preserves valid named multicast groups without allowing a
+    // name that resolves to unicast space to redirect the response toward a
+    // third party.
+    resolver
+        .resolver()
+        .lookup_host(&host)
+        .await
+        .ok()?
+        .into_iter()
+        .find(IpAddr::is_multicast)
+        .map(|address| address.to_string())
+}
+
+/// Resolves where a response to `request` must be sent. Unlike the synchronous
+/// public helper, this agent-internal variant also resolves DNS names in
+/// `maddr` and uses them only when a concrete multicast address results.
+pub(crate) async fn resolve_response_destination(
+    resolver: &SresSipResolver,
+    request: &SipMessage,
+    transport: &MessageTransport,
+    honor_rport: bool,
+) -> Option<(String, u16)> {
+    if transport.protocol.is_reliable() {
+        return Some((
+            transport.remote_addr.ip().to_string(),
+            transport.remote_addr.port(),
+        ));
+    }
+
+    let via = request.vias().first().copied()?;
+    if honor_rport && via.rport.is_some() {
+        return Some((
+            transport.remote_addr.ip().to_string(),
+            transport.remote_addr.port(),
+        ));
+    }
+
+    let port = via_port(via, transport.protocol);
+    let host = if let Some(maddr) = resolve_trusted_maddr(resolver, via, transport.protocol).await {
+        maddr
+    } else {
+        canonical_host_text(via.received.as_deref().unwrap_or(&via.host))
+    };
+    Some((host, port))
+}
+
 /// Determines where a response to `request` must be sent.
 ///
 /// Reliable transports always use the connection peer address. UDP follows
@@ -217,12 +287,7 @@ pub fn response_destination(
         .or(via.received.as_deref())
         .unwrap_or(&via.host);
     let host = canonical_host_text(host_bytes);
-    let port = via
-        .port
-        .as_deref()
-        .and_then(|port| std::str::from_utf8(port).ok())
-        .and_then(|port| port.parse::<u16>().ok())
-        .unwrap_or_else(|| transport.protocol.default_port());
+    let port = via_port(via, transport.protocol);
     Some((host, port))
 }
 
@@ -392,6 +457,28 @@ pub fn stripped_response_destination(
     stripped_response_destination_with_rport(response, protocol, true)
 }
 
+pub(crate) async fn resolve_stripped_response_destination(
+    resolver: &SresSipResolver,
+    response: &SipMessage,
+    protocol: TransportProtocol,
+    honor_rport: bool,
+) -> Option<(String, u16)> {
+    let via = response.vias().first().copied()?;
+    let rport = honor_rport.then(|| {
+        via.rport
+            .as_deref()
+            .and_then(|port| std::str::from_utf8(port).ok())
+            .and_then(|port| port.parse::<u16>().ok())
+    });
+    let port = rport.flatten().unwrap_or_else(|| via_port(via, protocol));
+    let host = if let Some(maddr) = resolve_trusted_maddr(resolver, via, protocol).await {
+        maddr
+    } else {
+        canonical_host_text(via.received.as_deref().unwrap_or(&via.host))
+    };
+    Some((host, port))
+}
+
 pub(crate) fn stripped_response_destination_with_rport(
     response: &SipMessage,
     protocol: TransportProtocol,
@@ -408,15 +495,7 @@ pub(crate) fn stripped_response_destination_with_rport(
             .and_then(|port| std::str::from_utf8(port).ok())
             .and_then(|port| port.parse::<u16>().ok())
     });
-    let port = rport
-        .flatten()
-        .or_else(|| {
-            via.port
-                .as_deref()
-                .and_then(|port| std::str::from_utf8(port).ok())
-                .and_then(|port| port.parse::<u16>().ok())
-        })
-        .unwrap_or_else(|| protocol.default_port());
+    let port = rport.flatten().unwrap_or_else(|| via_port(via, protocol));
     Some((host, port))
 }
 
@@ -509,6 +588,51 @@ mod tests {
         assert_eq!(
             response_destination(&message, &transport, false),
             Some(("224.0.1.75".to_owned(), 5060))
+        );
+    }
+
+    fn resolver_with_host(address: IpAddr, name: &str) -> SresSipResolver {
+        let config = sofia_sresolv::SresConfig::builder()
+            .hosts_entry(address, name)
+            .inet6(false)
+            .timeout(std::time::Duration::from_millis(10))
+            .attempts(1)
+            .build();
+        SresSipResolver::new(sofia_sresolv::SresResolver::new(config).unwrap())
+    }
+
+    fn udp_transport() -> MessageTransport {
+        MessageTransport {
+            transport_id: 1,
+            protocol: TransportProtocol::Udp,
+            local_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 5060),
+            remote_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 4)), 4444),
+        }
+    }
+
+    #[tokio::test]
+    async fn resolved_response_destination_accepts_named_multicast_maddr() {
+        let message = request_without_rport("mcast.example.test");
+        let resolver = resolver_with_host(
+            IpAddr::V4(Ipv4Addr::new(224, 0, 1, 75)),
+            "mcast.example.test",
+        );
+        assert_eq!(
+            resolve_response_destination(&resolver, &message, &udp_transport(), false).await,
+            Some(("224.0.1.75".to_owned(), 5060))
+        );
+    }
+
+    #[tokio::test]
+    async fn resolved_response_destination_ignores_named_unicast_maddr() {
+        let message = request_without_rport("unicast.example.test");
+        let resolver = resolver_with_host(
+            IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99)),
+            "unicast.example.test",
+        );
+        assert_eq!(
+            resolve_response_destination(&resolver, &message, &udp_transport(), false).await,
+            Some(("192.0.2.1".to_owned(), 5060))
         );
     }
 
