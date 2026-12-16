@@ -416,6 +416,59 @@ async fn simultaneous_reinvites_return_491_glare() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overlapping_reinvite_is_rejected_while_transaction_in_progress() {
+    let mut callee_config = test_config("bob");
+    callee_config.auto_answer = true;
+    let (callee, callee_rx) = Nua::start(callee_config).await.unwrap();
+    let (caller, caller_rx) = Nua::start(test_config("alice")).await.unwrap();
+    let callee_events = Events::start(callee_rx);
+    let caller_events = Events::start(caller_rx);
+
+    let call = caller.handle(target("bob", callee.local_addrs()[0]));
+    call.invite(RequestOptions::default()).await.unwrap();
+    callee_events
+        .wait_for("incoming INVITE", |event| {
+            matches!(event, NuaEvent::IInvite(_))
+        })
+        .await;
+    caller_events
+        .wait_for("INVITE 200", |event| response_is(event, "invite", 200))
+        .await;
+    caller_events
+        .wait_for("caller ready", |event| is_state(event, CallState::Ready))
+        .await;
+    callee_events
+        .wait_for("callee ready", |event| is_state(event, CallState::Ready))
+        .await;
+
+    // RFC 3261 Section 14.1 forbids a second INVITE while one is in
+    // progress; without the guard the second request overwrites the stored
+    // transaction and misdirects the first final response's end-to-end ACK.
+    call.invite(RequestOptions::default()).await.unwrap();
+    let overlap = call.invite(RequestOptions::default()).await;
+    assert!(
+        overlap.is_err(),
+        "overlapping re-INVITE must be rejected, got {overlap:?}"
+    );
+
+    caller_events
+        .wait_for("re-INVITE 200", |event| response_is(event, "invite", 200))
+        .await;
+    // Once the first transaction completes a new re-INVITE is fine again.
+    call.invite(RequestOptions::default()).await.unwrap();
+    caller_events
+        .wait_for("second re-INVITE 200", |event| {
+            response_is(event, "invite", 200)
+        })
+        .await;
+
+    caller.shutdown().await.unwrap();
+    callee.shutdown().await.unwrap();
+    caller_events.close();
+    callee_events.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reused_handle_second_call_is_acknowledged() {
     let mut callee_config = test_config("bob");
     callee_config.auto_answer = true;

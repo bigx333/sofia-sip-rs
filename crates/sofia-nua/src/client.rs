@@ -36,8 +36,30 @@ impl Actor {
         contact_uri: &str,
     ) -> Result<SipMessage> {
         let mut message = SipMessage::request_str(method, target)?;
-        message.set_typed_header("From", SipHeaderValue::From(parse_addr(&config.from_uri)?));
+        let mut from = parse_addr(&config.from_uri)?;
+        if from.tag.is_none() {
+            // The dialog identity of this request is registered before it is
+            // sent (NTA matches incoming requests in its own tasks, ahead of
+            // response processing here), so the local tag must be stable
+            // from the start rather than assigned inside the transaction
+            // layer.
+            let tag = crate::util::unique_token().into_bytes();
+            let mut param = b"tag=".to_vec();
+            param.extend_from_slice(&tag);
+            from.params.push(param);
+            from.tag = Some(tag);
+        }
+        message.set_typed_header("From", SipHeaderValue::From(from));
         message.set_typed_header("To", SipHeaderValue::To(to_addr(to_uri)?));
+        // The Call-ID belongs to the user agent, not the transaction layer:
+        // dialog identity is registered before the request is sent, and the
+        // peer may answer faster than the transaction completes locally.
+        message.set_typed_header(
+            "Call-ID",
+            SipHeaderValue::CallId(CallId {
+                id: crate::util::unique_token().into_bytes(),
+            }),
+        );
         apply_common_headers(&mut message, config, contact_uri, include_contact)?;
         Ok(message)
     }
@@ -85,6 +107,19 @@ impl Actor {
             ReInvite,
         }
         let contact_uri = self.contact_uri_for_requests();
+        // RFC 3261 Section 14.1: while an INVITE transaction is in progress
+        // the UAC must not start another one in the same dialog. Offer state
+        // alone cannot express this because a provisional answer completes
+        // the offer/answer exchange while the transaction is still ongoing;
+        // overlapping re-INVITEs would overwrite the stored request and
+        // misdirect the end-to-end ACK of the first final response.
+        if self.transactions.values().any(|transaction| {
+            transaction.handle_id == handle_id && matches!(transaction.kind, PendingKind::Invite)
+        }) {
+            return Err(NuaError::InvalidOperation(
+                "an INVITE transaction is still in progress".to_owned(),
+            ));
+        }
         let (message, form) = {
             let handle = self
                 .handles
@@ -620,35 +655,42 @@ impl Actor {
     /// processed. This lets an initial NOTIFY that overtakes the response
     /// watcher still match the dialog instead of being rejected by NTA as an
     /// unknown tagged request.
+    /// Registers the client side of a dialog-creating request before the
+    /// request is sent. The transaction layer matches incoming requests in
+    /// its own tasks, so a fast peer's first in-dialog request (the initial
+    /// NOTIFY of a subscription, for example) can arrive before the response
+    /// to the dialog-creating request is processed here; without the early
+    /// leg it would be rejected statelessly as a request for an unknown
+    /// dialog.
     fn install_early_client_dialog(
         &mut self,
         handle_id: u64,
-        outgoing: &OutgoingHandle,
+        message: &SipMessage,
         usage: DialogUsage,
-    ) {
-        let request = outgoing.request();
+    ) -> Option<sofia_nta::Leg> {
         let (Some(local), Some(remote), Some(call_id)) = (
-            request.from().cloned(),
-            request.to().cloned(),
-            request.call_id().cloned(),
+            message.from().cloned(),
+            message.to().cloned(),
+            message.call_id().cloned(),
         ) else {
-            return;
+            return None;
         };
         let should_install = self
             .handles
             .get(&handle_id)
             .is_some_and(|handle| handle.dialog.is_none());
         if !should_install {
-            return;
+            return None;
         }
         let leg = sofia_nta::Leg::new_dialog(local, remote, call_id.id);
-        if let Some(cseq) = request.cseq() {
+        if let Some(cseq) = message.cseq() {
             leg.set_local_cseq(cseq.sequence);
         }
         self.agent.insert_leg(leg.clone());
         if let Some(handle) = self.handles.get_mut(&handle_id) {
-            handle.dialog = Some(DialogState::new(leg, usage));
+            handle.dialog = Some(DialogState::new(leg.clone(), usage));
         }
+        Some(leg)
     }
 
     pub(crate) async fn command_subscribe(
@@ -731,10 +773,23 @@ impl Actor {
             "application/pidf+xml"
         };
         apply_extra_headers(&mut message, &[format!("Accept: {accept}")]);
-        let outgoing = self
+        let early_leg =
+            self.install_early_client_dialog(handle_id, &message, DialogUsage::Subscribe);
+        let outgoing = match self
             .send_request_tracked(handle_id, message, PendingKind::Subscribe, shutdown)
-            .await?;
-        self.install_early_client_dialog(handle_id, &outgoing, DialogUsage::Subscribe);
+            .await
+        {
+            Ok(outgoing) => outgoing,
+            Err(error) => {
+                if let Some(leg) = early_leg {
+                    self.agent.remove_leg(&leg.id());
+                    if let Some(handle) = self.handles.get_mut(&handle_id) {
+                        handle.dialog = None;
+                    }
+                }
+                return Err(error);
+            }
+        };
         if let Some(handle) = self.handles.get_mut(&handle_id) {
             if let Some(subscription) = &mut handle.subscription {
                 subscription.outgoing_subscribe = Some(outgoing);
@@ -762,25 +817,51 @@ impl Actor {
         body: Bytes,
         shutdown: bool,
     ) -> Result<()> {
-        {
+        let mut queued_shutdown_refund = 0usize;
+        let unqueued = {
             let handle = self
                 .handles
                 .get_mut(&handle_id)
                 .ok_or(NuaError::HandleNotFound(handle_id))?;
-            if let Some(notifier) = handle.notifier.as_mut() {
-                if notifier.notify_in_flight {
-                    // RFC 6665 leaves notification pacing to local policy.
-                    // Concurrent client transactions transmit in arbitrary
-                    // order, so a second NOTIFY can overtake the first on the
-                    // wire and then be legitimately rejected as a stale CSeq;
-                    // queueing preserves both ordering and state.
-                    notifier
-                        .notify_queue
-                        .push_back((state, content_type, body, shutdown));
-                    return Ok(());
+            let in_flight = handle
+                .notifier
+                .as_ref()
+                .is_some_and(|notifier| notifier.notify_in_flight);
+            if in_flight {
+                // RFC 6665 leaves notification pacing to local policy.
+                // Concurrent client transactions transmit in arbitrary
+                // order, so a second NOTIFY can overtake the first on the
+                // wire and then be legitimately rejected as a stale CSeq;
+                // queueing preserves both ordering and state. Only the
+                // latest state matters, so a terminating notification
+                // supersedes anything still waiting.
+                let notifier = handle.notifier.as_mut().expect("checked above");
+                let (substate, _) = sofia_nea::SubState::parse_token(&state);
+                if matches!(substate, sofia_nea::SubState::Terminated) {
+                    for entry in notifier.notify_queue.drain(..) {
+                        if entry.3 {
+                            queued_shutdown_refund += 1;
+                        }
+                    }
                 }
+                notifier
+                    .notify_queue
+                    .push_back((state, content_type, body, shutdown));
+                None
+            } else {
+                Some((state, content_type, body))
             }
-        }
+        };
+        let Some((state, content_type, body)) = unqueued else {
+            // A queued shutdown notification is shutdown work exactly like an
+            // in-flight one; the hold moves to the real transaction when the
+            // queue drains.
+            if shutdown {
+                self.shutdown_pending = self.shutdown_pending.saturating_add(1);
+            }
+            self.shutdown_pending = self.shutdown_pending.saturating_sub(queued_shutdown_refund);
+            return Ok(());
+        };
         let (mut message, event) = {
             let handle = self
                 .handles
@@ -829,6 +910,41 @@ impl Actor {
         Ok(())
     }
 
+    /// Drops notifier state and its dialog usage once the terminating
+    /// NOTIFY is on the wire. The transaction itself is independent of the
+    /// state, so teardown does not wait for its response.
+    pub(crate) fn finish_notifier_teardown(&mut self, handle_id: u64) {
+        if let Some(handle) = self.handles.get_mut(&handle_id) {
+            handle.notifier = None;
+        }
+        self.remove_dialog_usage(handle_id, crate::dialog::DialogUsage::Notify);
+    }
+
+    /// Tears down a terminating subscription, deferring destruction while
+    /// the terminating notification is still queued behind an in-flight
+    /// NOTIFY; the drain completes the teardown once it transmits.
+    pub(crate) fn finish_or_defer_notifier_teardown(&mut self, handle_id: u64) {
+        let queued_termination = self
+            .handles
+            .get(&handle_id)
+            .and_then(|handle| handle.notifier.as_ref())
+            .is_some_and(|notifier| {
+                notifier.notify_queue.iter().any(|(state, ..)| {
+                    let (substate, _) = sofia_nea::SubState::parse_token(state);
+                    matches!(substate, sofia_nea::SubState::Terminated)
+                })
+            });
+        if queued_termination {
+            if let Some(handle) = self.handles.get_mut(&handle_id) {
+                if let Some(notifier) = handle.notifier.as_mut() {
+                    notifier.teardown_pending = true;
+                }
+            }
+        } else {
+            self.finish_notifier_teardown(handle_id);
+        }
+    }
+
     /// Clears the in-flight marker of a finished NOTIFY transaction and
     /// sends the oldest queued notification, if any.
     pub(crate) async fn drain_notify_queue(&mut self, handle_id: u64) {
@@ -844,13 +960,38 @@ impl Actor {
                 notifier.notify_queue.pop_front()
             };
             let Some((state, content_type, body, shutdown)) = next else {
+                let teardown = self
+                    .handles
+                    .get(&handle_id)
+                    .and_then(|handle| handle.notifier.as_ref())
+                    .is_some_and(|notifier| notifier.teardown_pending);
+                if teardown {
+                    self.finish_notifier_teardown(handle_id);
+                }
                 return;
             };
+            if shutdown {
+                // The shutdown hold was placed when the notification was
+                // queued; the transaction started below carries its own.
+                self.shutdown_pending = self.shutdown_pending.saturating_sub(1);
+            }
             match self
                 .send_notify(handle_id, state, content_type, body, shutdown)
                 .await
             {
-                Ok(()) => return,
+                Ok(()) => {
+                    let teardown = self
+                        .handles
+                        .get(&handle_id)
+                        .and_then(|handle| handle.notifier.as_ref())
+                        .is_some_and(|notifier| {
+                            notifier.teardown_pending && notifier.notify_queue.is_empty()
+                        });
+                    if teardown {
+                        self.finish_notifier_teardown(handle_id);
+                    }
+                    return;
+                }
                 Err(error) => {
                     tracing::debug!(%error, handle_id, "queued NOTIFY failed");
                 }
@@ -903,10 +1044,22 @@ impl Actor {
                 .ok_or(NuaError::HandleNotFound(handle_id))?;
             handle.subscription = Some(SubscriptionClientState::new("refer".to_owned(), 0, true));
         }
-        let outgoing = self
+        let early_leg = self.install_early_client_dialog(handle_id, &message, DialogUsage::Refer);
+        let outgoing = match self
             .send_request_tracked(handle_id, message, PendingKind::Refer, false)
-            .await?;
-        self.install_early_client_dialog(handle_id, &outgoing, DialogUsage::Refer);
+            .await
+        {
+            Ok(outgoing) => outgoing,
+            Err(error) => {
+                if let Some(leg) = early_leg {
+                    self.agent.remove_leg(&leg.id());
+                    if let Some(handle) = self.handles.get_mut(&handle_id) {
+                        handle.dialog = None;
+                    }
+                }
+                return Err(error);
+            }
+        };
         if let Some(handle) = self.handles.get_mut(&handle_id) {
             if let Some(subscription) = &mut handle.subscription {
                 subscription.outgoing_subscribe = Some(outgoing);
@@ -1249,10 +1402,7 @@ impl Actor {
         {
             debug!(%error, handle_id, "expiration NOTIFY could not be sent");
         }
-        if let Some(handle) = self.handles.get_mut(&handle_id) {
-            handle.notifier = None;
-        }
-        self.remove_dialog_usage(handle_id, crate::dialog::DialogUsage::Notify);
+        self.finish_or_defer_notifier_teardown(handle_id);
     }
 
     pub(crate) async fn process_register_timer(&mut self, handle_id: u64, generation: u64) {

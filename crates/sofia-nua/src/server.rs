@@ -90,12 +90,21 @@ impl Actor {
             if !local_matches || !remote_matches {
                 return None;
             }
+            // Only the INVITE this response answers may be acknowledged:
+            // after a newer re-INVITE starts, the stored request carries a
+            // newer CSeq and an ACK built from it would leave the retransmitted
+            // success unacknowledged while polluting the dialog sequence
+            // space. The response CSeq identifies its transaction exactly.
             let invite = handle
                 .call
                 .as_ref()?
                 .outgoing_invite
                 .as_ref()
-                .map(|outgoing| outgoing.request());
+                .map(|outgoing| outgoing.request())
+                .filter(|invite| {
+                    invite.cseq().map(|cseq| cseq.sequence)
+                        == response.cseq().map(|cseq| cseq.sequence)
+                });
             invite.map(|invite| (*handle_id, dialog.leg.clone(), invite))
         });
         let Some((handle_id, leg, invite)) = plan else {
@@ -726,10 +735,7 @@ impl Actor {
                         body,
                     )
                     .await;
-                if let Some(handle) = self.handles.get_mut(&handle_id) {
-                    handle.notifier = None;
-                }
-                self.remove_dialog_usage(handle_id, DialogUsage::Notify);
+                self.finish_or_defer_notifier_teardown(handle_id);
             }
             return;
         }
@@ -763,6 +769,7 @@ impl Actor {
                 notify_count: 0,
                 notify_in_flight: false,
                 notify_queue: std::collections::VecDeque::new(),
+                teardown_pending: false,
                 generation: 0,
             });
         }
@@ -785,10 +792,7 @@ impl Actor {
             self.schedule_notifier_expiration(handle_id);
         }
         if requested_expires == 0 {
-            if let Some(handle) = self.handles.get_mut(&handle_id) {
-                handle.notifier = None;
-            }
-            self.remove_dialog_usage(handle_id, DialogUsage::Notify);
+            self.finish_notifier_teardown(handle_id);
             return;
         }
         // RFC 6665 requires an initial NOTIFY. The integrated notifier uses a
@@ -885,6 +889,7 @@ impl Actor {
                 notify_count: 0,
                 notify_in_flight: false,
                 notify_queue: std::collections::VecDeque::new(),
+                teardown_pending: false,
                 generation: 0,
             });
         }

@@ -68,6 +68,11 @@ pub struct NotifierState {
     /// Notifications waiting for the in-flight transaction to finish:
     /// (state, content type, body, shutdown flag).
     pub notify_queue: std::collections::VecDeque<(String, String, bytes::Bytes, bool)>,
+    /// The subscription is being terminated; once the queued terminating
+    /// notification is on the wire the notifier state must be dropped.
+    /// Tearing down earlier would destroy the queue before the subscriber
+    /// ever learns about the termination.
+    pub teardown_pending: bool,
 }
 
 /// Client-side RFC 3903 publication state.
