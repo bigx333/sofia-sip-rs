@@ -28,6 +28,16 @@ fn sip_challenge_message() -> SipMessage {
     .unwrap()
 }
 
+fn sip_401_with_challenge(challenge: &str) -> SipMessage {
+    SipMessage::parse(
+        format!(
+            "SIP/2.0 401 Unauthorized\r\nWWW-Authenticate: {challenge}\r\nContent-Length:0\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
 fn sip_authorization(message: &SipMessage, proxy: bool) -> MsgAuth {
     message
         .headers
@@ -281,6 +291,30 @@ fn ambiguous_proxy_nextnonce_is_not_applied_to_other_realms() {
         })
         .collect::<Vec<_>>();
     assert_eq!(nonces, vec!["nonce-a".to_owned(), "nonce-b".to_owned()]);
+}
+
+#[test]
+fn server_realms_from_old_responses_do_not_mask_missing_credentials() {
+    let mut client = AuthClient::new();
+    let first = sip_401_with_challenge(
+        "Digest realm=\"realm-a\",nonce=\"nonce-a\",algorithm=MD5,qop=\"auth\"",
+    );
+    assert_eq!(client.add_sip_challenges(&first).unwrap(), 1);
+    client.add_credentials(AuthCredentials::new("Digest", "realm-a", "user", "pass"));
+    assert!(client.has_authorization());
+
+    let second = sip_401_with_challenge(
+        "Digest realm=\"realm-b\",nonce=\"nonce-b\",algorithm=MD5,qop=\"auth\"",
+    );
+    assert_eq!(client.add_sip_challenges(&second).unwrap(), 1);
+    assert!(!client.has_authorization());
+
+    let mut request = SipMessage::request_str(SipMethod::Register, "sip:example").unwrap();
+    assert!(!client.authenticate_sip(&mut request).unwrap());
+    assert!(!request
+        .headers
+        .iter()
+        .any(|header| matches!(header.value, SipHeaderValue::Authorization(_))));
 }
 
 #[test]

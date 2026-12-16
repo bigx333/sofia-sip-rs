@@ -91,6 +91,10 @@ struct ClientEntry {
     digest: Option<AuthChallenge>,
     cnonce: Option<String>,
     nonce_count: u32,
+    /// Whether this server challenge was present in the latest response that
+    /// carried server challenges. Proxy entries are cumulative, so this flag
+    /// is meaningful only for `AuthTarget::Server`.
+    in_latest_server_response: bool,
 }
 
 impl ClientEntry {
@@ -180,10 +184,11 @@ impl AuthClient {
         let has_server_challenges = self
             .entries
             .iter()
-            .any(|entry| entry.target == AuthTarget::Server);
+            .any(|entry| entry.target == AuthTarget::Server && entry.in_latest_server_response);
         let server_ok = !has_server_challenges
             || self.entries.iter().any(|entry| {
                 entry.target == AuthTarget::Server
+                    && entry.in_latest_server_response
                     && self.realm_has_credentials(entry.target, &entry.realm)
             });
         let proxy_ok = self
@@ -197,6 +202,7 @@ impl AuthClient {
     fn realm_has_credentials(&self, target: AuthTarget, realm: &str) -> bool {
         self.entries.iter().any(|entry| {
             entry.target == target
+                && (target != AuthTarget::Server || entry.in_latest_server_response)
                 && entry.realm == realm
                 && self.credentials_for(&entry.scheme, &entry.realm).is_some()
         })
@@ -216,6 +222,10 @@ impl AuthClient {
     /// it is stale. A fresh nonce without `stale=true` is still stored and
     /// resets the nonce count internally, but returns false like upstream.
     /// Unknown schemes are ignored and return false.
+    ///
+    /// Direct calls are cumulative. Prefer [`AuthClient::add_sip_challenges`]
+    /// or [`AuthClient::add_http_challenges`] when processing complete responses
+    /// so server challenges absent from the latest response stop being used.
     pub fn add_challenge(&mut self, challenge: &MsgAuth, proxy: bool) -> Result<bool> {
         let target = AuthTarget::from_proxy(proxy);
         let (scheme, realm, digest) = if challenge.scheme.eq_ignore_ascii_case(b"Digest") {
@@ -253,6 +263,9 @@ impl AuthClient {
                 entry.cnonce = None;
                 entry.nonce_count = 0;
             }
+            if target == AuthTarget::Server {
+                entry.in_latest_server_response = true;
+            }
             entry.digest = digest;
             Ok(stale || old_nonce_missing)
         } else {
@@ -263,6 +276,7 @@ impl AuthClient {
                 digest,
                 cnonce: None,
                 nonce_count: 0,
+                in_latest_server_response: target == AuthTarget::Server,
             });
             Ok(true)
         }
@@ -313,6 +327,17 @@ impl AuthClient {
 
     /// Reads all server and proxy challenges from a SIP response.
     pub fn add_sip_challenges(&mut self, response: &SipMessage) -> Result<usize> {
+        if response
+            .headers
+            .iter()
+            .any(|header| matches!(header.value, SipHeaderValue::WwwAuthenticate(_)))
+        {
+            for entry in &mut self.entries {
+                if entry.target == AuthTarget::Server {
+                    entry.in_latest_server_response = false;
+                }
+            }
+        }
         let mut updated = 0;
         for header in &response.headers {
             let (auth, proxy) = match &header.value {
@@ -327,6 +352,17 @@ impl AuthClient {
 
     /// Reads all server and proxy challenges from an HTTP response.
     pub fn add_http_challenges(&mut self, response: &HttpMessage) -> Result<usize> {
+        if response
+            .headers
+            .iter()
+            .any(|header| matches!(header, HttpHeader::WwwAuthenticate(_)))
+        {
+            for entry in &mut self.entries {
+                if entry.target == AuthTarget::Server {
+                    entry.in_latest_server_response = false;
+                }
+            }
+        }
         let mut updated = 0;
         for header in &response.headers {
             let (auth, proxy) = match header {
@@ -416,6 +452,9 @@ impl AuthClient {
                 let entry = &self.entries[index];
                 (entry.target, entry.scheme.clone(), entry.realm.clone())
             };
+            if target == AuthTarget::Server && !self.entries[index].in_latest_server_response {
+                continue;
+            }
             let Some(credentials) = self.credentials_for(&scheme, &realm).cloned() else {
                 // A server can offer several schemes in one protection space.
                 // Like upstream, use the schemes for which credentials exist
