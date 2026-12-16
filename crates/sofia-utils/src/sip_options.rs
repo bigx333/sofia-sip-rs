@@ -257,7 +257,12 @@ pub fn bind_transport_names(bind: &str) -> Result<Vec<TpName>, SipOptionsError> 
 }
 
 fn contains_header_body_separator(extra: &[u8]) -> bool {
-    extra.windows(4).any(|window| window == b"\r\n\r\n")
+    // The synthetic request line already ends in CRLF, so a fragment that
+    // starts with a line ending is a zero-header blank line across that
+    // boundary as well as a blank line contained wholly inside the fragment.
+    extra.starts_with(b"\r\n")
+        || extra.starts_with(b"\n")
+        || extra.windows(4).any(|window| window == b"\r\n\r\n")
         || extra.windows(2).any(|window| window == b"\n\n")
 }
 
@@ -556,6 +561,14 @@ mod tests {
         assert!(message.header("Contact").is_some());
         assert!(message.header("Accept").is_some());
         assert!(message.header("X-Probe").is_some());
+        assert_eq!(message.body.as_ref(), b"probe");
+    }
+
+    #[test]
+    fn body_only_extra_does_not_gain_trailing_line_endings() {
+        let mut request = test_request();
+        request.extra = Some(Bytes::from_static(b"\r\nprobe"));
+        let message = build_request(&request).unwrap();
         assert_eq!(message.body.as_ref(), b"probe");
     }
 
