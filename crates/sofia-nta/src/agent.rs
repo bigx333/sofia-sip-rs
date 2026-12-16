@@ -1328,15 +1328,22 @@ async fn process_request(
 
     let leg = dialog_leg.or_else(|| core.legs.match_request(&request));
     if let Some(leg) = &leg {
-        if let Some(cseq) = request.cseq() {
-            if !matches!(&cseq.method, SipMethod::Ack | SipMethod::Cancel)
-                && leg.remote_cseq().is_some()
-                && !leg.is_fresh_remote_cseq(cseq.sequence)
-            {
-                let _ = handle.reply(500, Some("CSeq Out Of Order")).await;
-                return;
+        // CSeq ordering is a dialog property. No-dialog destination legs can
+        // be shared by unrelated senders whose sequence spaces are
+        // independent, so comparing their numbers would incorrectly reject
+        // valid requests (for example two callers both starting at CSeq 1).
+        let dialog_leg = !leg.id().call_id.is_empty();
+        if dialog_leg {
+            if let Some(cseq) = request.cseq() {
+                if !matches!(&cseq.method, SipMethod::Ack | SipMethod::Cancel)
+                    && leg.remote_cseq().is_some()
+                    && !leg.is_fresh_remote_cseq(cseq.sequence)
+                {
+                    let _ = handle.reply(500, Some("CSeq Out Of Order")).await;
+                    return;
+                }
+                leg.observe_remote_cseq(cseq.sequence);
             }
-            leg.observe_remote_cseq(cseq.sequence);
         }
     }
 

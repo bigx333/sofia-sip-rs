@@ -916,6 +916,32 @@ async fn dialog_leg_routes_in_dialog_bye_enforces_cseq_and_returns_481() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn destination_leg_accepts_independent_sender_cseq_spaces() {
+    let (server, server_addr) = udp_agent().await;
+    let (client, _) = udp_agent().await;
+    let uri = format!("sip:service@{server_addr};transport=udp");
+    let destination = Leg::new_destination(
+        sofia_url::Url::parse(&uri).unwrap(),
+        Some(SipMethod::Options),
+    );
+    server.insert_leg(destination);
+
+    for call_id in ["destination-caller-a", "destination-caller-b"] {
+        let outgoing = client
+            .send_request(request(SipMethod::Options, uri.clone(), call_id, 1))
+            .await
+            .unwrap();
+        let (incoming, leg) = next_incoming(&server).await;
+        assert!(leg.is_some(), "request must match the destination leg");
+        incoming.reply(200, None).await.unwrap();
+        assert_eq!(status(&next_response(&outgoing).await), 200);
+    }
+
+    server.shutdown().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nta_check_helpers_generate_expected_error_responses_over_udp() {
     let (server, server_addr) = udp_agent().await;
     let (client, _) = udp_agent().await;
