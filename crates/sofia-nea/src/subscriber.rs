@@ -496,6 +496,28 @@ impl fmt::Debug for NeaClient {
     }
 }
 
+impl Drop for NeaClient {
+    fn drop(&mut self) {
+        self.inner.shutdown.store(true, Ordering::SeqCst);
+        let tasks = std::mem::take(
+            &mut *self
+                .inner
+                .tasks
+                .lock()
+                .expect("endpoint task mutex poisoned"),
+        );
+        for task in tasks {
+            task.abort();
+        }
+        let agent = self.inner.agent.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                agent.shutdown().await;
+            });
+        }
+    }
+}
+
 impl NeaClient {
     /// Creates an event subscriber around an existing transaction agent.
     /// Bind at least one transport before calling this when using automatic

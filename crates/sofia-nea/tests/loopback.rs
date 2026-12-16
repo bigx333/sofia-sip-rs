@@ -1167,3 +1167,26 @@ async fn subscription_expires_locally_when_notifier_vanishes() {
     peers.client_events.close();
     peers.client.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_idle_endpoints_releases_their_transports() {
+    let (server_agent, server_addr) = udp_agent().await;
+    let server = NeaServer::new(server_agent, NeaServerConfig::fast_test()).unwrap();
+    let (client_agent, client_addr) = udp_agent().await;
+    let client = NeaClient::new(client_agent, NeaClientConfig::fast_test()).unwrap();
+    drop(server);
+    drop(client);
+
+    for addr in [server_addr, client_addr] {
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if std::net::UdpSocket::bind(addr).is_ok() {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("transport {addr} remained bound after endpoint drop"));
+    }
+}

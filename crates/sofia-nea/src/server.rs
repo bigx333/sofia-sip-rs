@@ -515,6 +515,28 @@ impl fmt::Debug for NeaServer {
     }
 }
 
+impl Drop for NeaServer {
+    fn drop(&mut self) {
+        self.inner.shutdown.store(true, Ordering::SeqCst);
+        let tasks = std::mem::take(
+            &mut *self
+                .inner
+                .tasks
+                .lock()
+                .expect("endpoint task mutex poisoned"),
+        );
+        for task in tasks {
+            task.abort();
+        }
+        let agent = self.inner.agent.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                agent.shutdown().await;
+            });
+        }
+    }
+}
+
 impl NeaServer {
     /// Creates a notifier server around an existing transaction agent.
     ///
