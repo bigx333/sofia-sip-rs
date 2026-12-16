@@ -1436,6 +1436,8 @@ fn recreate_dialog(inner: &Arc<ClientInner>, subscription: &Arc<SubscriptionInne
         .expect("subscription mutex poisoned");
     state.dialog_active = true;
     state.notify_received = false;
+    state.expires_from_notify = false;
+    state.granted_expires = None;
 }
 
 async fn client_contact(
