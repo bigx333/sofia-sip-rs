@@ -1664,6 +1664,56 @@ async fn reliable_provisional_requires_peer_100rel_support() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_discards_prack_delayed_2xx_and_completes_with_487() {
+    let (server, server_addr) = udp_agent().await;
+    let (client, _) = udp_agent().await;
+    let uri = format!("sip:bob@{server_addr};transport=udp");
+    let outgoing = client
+        .send_request(invite_with_100rel(uri, "precious-cancel"))
+        .await
+        .unwrap();
+    let (incoming, _) = next_incoming(&server).await;
+
+    let mut reliable_response = sofia_nta::stateless::build_response(
+        &incoming.request(),
+        180,
+        None,
+        Some("sofia-nta-test"),
+        Some(&incoming.to_tag()),
+    )
+    .unwrap();
+    reliable_response.set_typed_header(
+        "Content-Type",
+        SipHeaderValue::ContentType(sofia_msg::ContentType::parse(b"application/sdp").unwrap()),
+    );
+    reliable_response.body = Bytes::from_static(b"v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\n");
+    reliable_response.set_typed_header(
+        "Content-Length",
+        SipHeaderValue::ContentLength(
+            sofia_msg::ContentLength(reliable_response.body.len() as u32),
+        ),
+    );
+    incoming
+        .reply_reliable_message(reliable_response)
+        .await
+        .unwrap();
+    assert_eq!(status(&next_response(&outgoing).await), 180);
+
+    // The 2xx is queued behind the unacknowledged precious provisional. A
+    // CANCEL arriving in that window must win because no final response has
+    // actually been transmitted yet.
+    incoming.reply(200, None).await.unwrap();
+    let cancel_outgoing = outgoing.cancel().await.unwrap();
+    next_cancel(&server).await;
+    assert_eq!(status(&next_response(&cancel_outgoing).await), 200);
+    assert_eq!(status(&next_response(&outgoing).await), 487);
+    next_ack(&server).await;
+
+    server.shutdown().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reliable_provisional_responses_are_sent_in_order_after_prack() {
     let (server, server_addr) = udp_agent().await;
     let (client, _) = udp_agent().await;

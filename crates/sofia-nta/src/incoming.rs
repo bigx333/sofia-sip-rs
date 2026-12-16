@@ -340,11 +340,25 @@ impl ServerTransaction {
         }
 
         if status >= 200 {
-            if self
-                .pending_final
-                .lock()
-                .expect("server transaction mutex poisoned")
-                .is_some()
+            let displaced_final = if self.is_cancelled() {
+                // A precious-provisional-delayed 2xx has not reached the
+                // wire. Once CANCEL arrives, RFC 3261 requires the INVITE to
+                // end with 487 rather than allowing that queued success to be
+                // released by a later PRACK.
+                self.pending_final
+                    .lock()
+                    .expect("server transaction mutex poisoned")
+                    .take()
+                    .is_some()
+            } else {
+                false
+            };
+            if !displaced_final
+                && self
+                    .pending_final
+                    .lock()
+                    .expect("server transaction mutex poisoned")
+                    .is_some()
             {
                 return Err(NtaError::InvalidState(
                     "a final response is already waiting for reliable provisional PRACK",
