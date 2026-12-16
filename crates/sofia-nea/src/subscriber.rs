@@ -301,7 +301,7 @@ struct ClientSubscriptionState {
     refresh_at: Option<Instant>,
     expires_at: Option<Instant>,
     desired_expires: u32,
-    last_expires: Option<u32>,
+    granted_expires: Option<u32>,
     notify_received: bool,
     expires_from_notify: bool,
     dialog_active: bool,
@@ -599,7 +599,7 @@ impl NeaClient {
                     refresh_at: None,
                     expires_at: None,
                     desired_expires: request.expires,
-                    last_expires: None,
+                    granted_expires: None,
                     notify_received: false,
                     expires_from_notify: false,
                     dialog_active: true,
@@ -1034,7 +1034,7 @@ fn terminate_locally(
         state.substate = SubState::Terminated;
         state.refresh_at = None;
         state.expires_at = None;
-        state.last_expires = None;
+        state.granted_expires = None;
         state.dialog_active = false;
         state.reason = reason.clone();
         state.retry_after = retry_after;
@@ -1330,12 +1330,10 @@ fn install_expiration(state: &mut ClientSubscriptionState, expires: u32) {
     if expires == 0 {
         state.expires_at = None;
         state.refresh_at = None;
-        state.last_expires = None;
         return;
     }
     state.expires_at = Some(now + Duration::from_secs(u64::from(expires)));
     state.refresh_at = Some(now + refresh_delay(expires));
-    state.last_expires = Some(expires);
 }
 
 fn install_notify_expiration(
@@ -1363,7 +1361,7 @@ fn apply_successful_subscribe_response(
     if kind == SubscribeKind::Unsubscribe || expires == Some(0) {
         state.refresh_at = None;
         state.expires_at = None;
-        state.last_expires = None;
+        state.granted_expires = None;
     } else if state.dialog_active && state.substate != SubState::Terminated {
         // A successful refresh is proof that this SUBSCRIBE transaction was
         // renewed, even when an earlier NOTIFY already arrived on the dialog.
@@ -1378,18 +1376,25 @@ fn apply_successful_subscribe_response(
         if response_is_authoritative {
             if let Some(expires) = expires {
                 install_expiration(state, expires);
+                // Only SUBSCRIBE responses describe a newly granted lease.
+                // NOTIFY expires parameters are countdowns on the current
+                // subscription, so they must not become the fallback lease.
+                state.granted_expires = (expires > 0).then_some(expires);
             } else if !state.expires_from_notify {
                 // RFC 6665 requires successful responses to carry Expires, but
                 // legacy peers sometimes omit it. In that case a successful
                 // refresh still renews the subscription, so use the requested
                 // lifetime unless this transaction already received an
                 // expires-bearing NOTIFY. Never widen a shorter lifetime the
-                // notifier previously granted: it remains the best upper bound
-                // for this noncompliant peer.
-                let fallback = state.last_expires.map_or(state.desired_expires, |last| {
-                    last.min(state.desired_expires)
-                });
+                // notifier previously granted in a response: it remains the
+                // best upper bound for this noncompliant peer.
+                let fallback = state
+                    .granted_expires
+                    .map_or(state.desired_expires, |granted| {
+                        granted.min(state.desired_expires)
+                    });
                 install_expiration(state, fallback);
+                state.granted_expires = (fallback > 0).then_some(fallback);
             }
         }
     }
@@ -1567,7 +1572,7 @@ mod tests {
             refresh_at: None,
             expires_at: None,
             desired_expires: 0,
-            last_expires: None,
+            granted_expires: None,
             notify_received: true,
             expires_from_notify: false,
             dialog_active,
@@ -1658,6 +1663,22 @@ mod tests {
         assert!(state
             .expires_at
             .is_some_and(|deadline| deadline < before + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn notify_countdown_does_not_become_the_refresh_fallback_lease() {
+        let mut state = client_state(SubState::Active, true);
+        state.desired_expires = 4;
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Initial, Some(4));
+        install_notify_expiration(&mut state, 1, true);
+        // Sending the refresh starts a new transaction-correlated notification
+        // window, so the earlier countdown no longer blocks response handling.
+        state.expires_from_notify = false;
+        let before = Instant::now();
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Refresh, None);
+        assert!(state
+            .expires_at
+            .is_some_and(|deadline| deadline >= before + Duration::from_secs(4)));
     }
 
     #[test]
