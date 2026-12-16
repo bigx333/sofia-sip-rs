@@ -1353,6 +1353,13 @@ fn apply_successful_subscribe_response(
         if response_is_authoritative {
             if let Some(expires) = expires {
                 install_expiration(state, expires);
+            } else if !state.expires_from_notify {
+                // RFC 6665 requires successful responses to carry Expires, but
+                // legacy peers sometimes omit it. In that case a successful
+                // refresh still renews the subscription, so use the requested
+                // lifetime unless this transaction already received an
+                // expires-bearing NOTIFY.
+                install_expiration(state, state.desired_expires);
             }
         }
     }
@@ -1593,6 +1600,33 @@ mod tests {
         assert!(state
             .expires_at
             .is_some_and(|deadline| deadline < Instant::now() + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn missing_refresh_expiration_renews_with_the_requested_lifetime() {
+        let mut state = client_state(SubState::Active, true);
+        state.desired_expires = 2;
+        install_notify_expiration(&mut state, 3600, false);
+        let before = Instant::now();
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Refresh, None);
+        assert!(state
+            .expires_at
+            .is_some_and(|deadline| deadline >= before + Duration::from_secs(2)));
+        assert!(state
+            .expires_at
+            .is_some_and(|deadline| deadline < before + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn missing_refresh_expiration_preserves_a_current_notify_grant() {
+        let mut state = client_state(SubState::Active, true);
+        state.desired_expires = 4;
+        install_notify_expiration(&mut state, 1, true);
+        let before = Instant::now();
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Refresh, None);
+        assert!(state
+            .expires_at
+            .is_some_and(|deadline| deadline < before + Duration::from_secs(2)));
     }
 
     #[test]
