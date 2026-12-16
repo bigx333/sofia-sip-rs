@@ -71,16 +71,29 @@ pub(crate) fn apply_common_headers(
 }
 
 /// Adds RFC 4028 session-timer proposal headers to an INVITE or UPDATE.
-pub(crate) fn apply_session_timer_headers(message: &mut SipMessage, config: &NuaConfig) {
+pub(crate) fn apply_session_timer_headers(
+    message: &mut SipMessage,
+    config: &NuaConfig,
+    renegotiation: Option<(crate::session::SessionTimerState, bool)>,
+) {
     if config.session_timer_secs == 0 {
         return;
     }
+    // On the initial INVITE the endpoint offers to be the refresher. On a
+    // re-INVITE or UPDATE the current roles and interval are carried over,
+    // both because omitting Session-Expires would cancel the timer and
+    // because RFC 4028 Section 7.4 asks endpoints not to flip roles in
+    // every refresh.
+    let (delta, token) = match renegotiation {
+        Some((timer, call_uas)) => (timer.interval, timer.refresher.wire_token(call_uas)),
+        None => (config.session_timer_secs, "uac"),
+    };
     message.set_typed_header(
         "Session-Expires",
         SipHeaderValue::SessionExpires(SessionExpires {
-            delta: config.session_timer_secs,
-            params: vec![b"refresher=uac".to_vec()],
-            refresher: Some(b"uac".to_vec()),
+            delta,
+            params: vec![format!("refresher={token}").into_bytes()],
+            refresher: Some(token.as_bytes().to_vec()),
         }),
     );
     message.set_typed_header(
@@ -98,18 +111,19 @@ pub(crate) fn apply_session_timer_response(
     response: &mut SipMessage,
     request: &SipMessage,
     config: &NuaConfig,
+    call_uas: bool,
 ) -> Option<(u64, crate::session::SessionRefresher)> {
     let (requested, refresher) = session_expires(request)?;
     let interval = requested.max(config.min_se).max(1);
-    let refresher = match refresher.as_deref().map(|value| value.to_ascii_lowercase()) {
-        Some(value) if value == "uac" => crate::session::SessionRefresher::Uac,
-        Some(value) if value == "uas" => crate::session::SessionRefresher::Uas,
-        _ => crate::session::SessionRefresher::Uas,
-    };
-    let token: &[u8] = match refresher {
-        crate::session::SessionRefresher::Uac => b"uac",
-        crate::session::SessionRefresher::Uas => b"uas",
-    };
+    // RFC 4028 Table 2: the response echoes a `uac` request unchanged and
+    // cannot override it. Absent a preference this implementation chooses
+    // to perform refreshes itself. The echoed token is wire-oriented; the
+    // value returned for storage is converted because the peer may be the
+    // transaction UAC even when it was the callee of the initial INVITE.
+    let wire_uac = refresher
+        .as_deref()
+        .is_some_and(|value| value.eq_ignore_ascii_case("uac"));
+    let token: &[u8] = if wire_uac { b"uac" } else { b"uas" };
     response.set_typed_header(
         "Session-Expires",
         SipHeaderValue::SessionExpires(SessionExpires {
@@ -118,7 +132,8 @@ pub(crate) fn apply_session_timer_response(
             refresher: Some(token.to_vec()),
         }),
     );
-    Some((interval, refresher))
+    let stored = crate::session::SessionRefresher::from_wire(wire_uac, false, call_uas);
+    Some((interval, stored))
 }
 
 /// Sets Content-Type and a body. Content-Length is normalized by the

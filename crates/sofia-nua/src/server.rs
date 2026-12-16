@@ -51,11 +51,60 @@ impl Actor {
             } => {
                 self.process_cancel_received(transaction, request).await;
             }
-            NtaEvent::UnhandledResponse { .. }
-            | NtaEvent::MalformedMessage { .. }
+            NtaEvent::UnhandledResponse { response, .. } => {
+                self.process_unhandled_response(response).await;
+            }
+            NtaEvent::MalformedMessage { .. }
             | NtaEvent::StatelessRequest { .. }
             | NtaEvent::ServerTransactionTerminated { .. }
             | NtaEvent::ClientTransactionTerminated { .. } => {}
+        }
+    }
+
+    /// ACKs retransmitted 2xx INVITE responses. Once the client transaction
+    /// is gone the transaction layer can no longer match them, but RFC 3261
+    /// Section 13.2.2.4 requires the UAC core to acknowledge every 2xx it
+    /// receives: the peer retransmits its final response until a matching
+    /// ACK arrives, so dropping them here would tear down otherwise healthy
+    /// calls whenever one ACK is lost in the network.
+    async fn process_unhandled_response(&mut self, response: SipMessage) {
+        let Some(status) = response.status_line().map(|line| line.status) else {
+            return;
+        };
+        if !(200..300).contains(&status)
+            || response.cseq().map(|cseq| &cseq.method) != Some(&SipMethod::Invite)
+        {
+            return;
+        }
+        let Some(call_id) = response.call_id().map(|id| id.id.clone()) else {
+            return;
+        };
+        let plan = self.handles.iter().find_map(|(handle_id, handle)| {
+            let dialog = handle.dialog.as_ref()?;
+            if dialog.terminated || dialog.leg.id().call_id != call_id {
+                return None;
+            }
+            let id = dialog.leg.id();
+            let local_matches = response.from().and_then(|from| from.tag.clone()) == id.local_tag;
+            let remote_matches = response.to().and_then(|to| to.tag.clone()) == id.remote_tag;
+            if !local_matches || !remote_matches {
+                return None;
+            }
+            let invite = handle
+                .call
+                .as_ref()?
+                .outgoing_invite
+                .as_ref()
+                .map(|outgoing| outgoing.request());
+            invite.map(|invite| (*handle_id, dialog.leg.clone(), invite))
+        });
+        let Some((handle_id, leg, invite)) = plan else {
+            return;
+        };
+        if let Err(error) = self.agent.send_leg_ack(&leg, &invite, &response).await {
+            tracing::debug!(%error, handle_id, "retransmitting end-to-end ACK failed");
+        } else {
+            tracing::debug!(handle_id, "acknowledged retransmitted INVITE 2xx response");
         }
     }
 
@@ -401,7 +450,13 @@ impl Actor {
                     return;
                 }
             };
-        let negotiated_timer = apply_session_timer_response(&mut response, &request, &self.config);
+        let call_uas = self
+            .handles
+            .get(&handle_id)
+            .and_then(|handle| handle.call.as_ref())
+            .is_some_and(|call| call.uas);
+        let negotiated_timer =
+            apply_session_timer_response(&mut response, &request, &self.config, call_uas);
         if let Some(answer) = answer {
             if let Err(error) = set_payload(&mut response, "application/sdp", answer.into_bytes()) {
                 self.emit_error(
@@ -494,7 +549,13 @@ impl Actor {
                     return;
                 }
             };
-        let negotiated_timer = apply_session_timer_response(&mut response, &request, &self.config);
+        let call_uas = self
+            .handles
+            .get(&handle_id)
+            .and_then(|handle| handle.call.as_ref())
+            .is_some_and(|call| call.uas);
+        let negotiated_timer =
+            apply_session_timer_response(&mut response, &request, &self.config, call_uas);
         if let Some(answer) = answer {
             if let Err(error) = set_payload(&mut response, "application/sdp", answer.into_bytes()) {
                 self.emit_error(
@@ -1033,10 +1094,20 @@ impl Actor {
                 IncomingKind::Invite | IncomingKind::Subscribe | IncomingKind::Refer
             ),
         )?;
+        let call_uas = self
+            .handles
+            .get(&handle_id)
+            .and_then(|handle| handle.call.as_ref())
+            .is_some_and(|call| call.uas);
         let negotiated_timer = if record.kind == IncomingKind::Invite
             && (200..300).contains(&status)
         {
-            apply_session_timer_response(&mut response, &record.transaction.request(), &self.config)
+            apply_session_timer_response(
+                &mut response,
+                &record.transaction.request(),
+                &self.config,
+                call_uas,
+            )
         } else {
             None
         };
@@ -1482,11 +1553,13 @@ impl Actor {
                         }
                     }
                     if let Some((interval, refresher)) = session_expires(response) {
-                        let refresher =
-                            match refresher.as_deref().map(|value| value.to_ascii_lowercase()) {
-                                Some(value) if value == "uac" => SessionRefresher::Uac,
-                                _ => SessionRefresher::Uas,
-                            };
+                        // We sent the INVITE, so the wire role is relative to
+                        // this transaction with us as its UAC; convert it into
+                        // the initial-INVITE orientation before storing.
+                        let wire_uac = refresher
+                            .as_deref()
+                            .is_some_and(|value| value.eq_ignore_ascii_case("uac"));
+                        let refresher = SessionRefresher::from_wire(wire_uac, true, call.uas);
                         call.set_session_timer(interval, refresher);
                         timer_plan = call.session_timer;
                     }
@@ -1619,11 +1692,10 @@ impl Actor {
         let mut negotiated_timer = None;
         if (200..300).contains(&status) {
             if let Some((interval, refresher)) = session_expires(response) {
-                let refresher = match refresher.as_deref().map(|value| value.to_ascii_lowercase()) {
-                    Some(value) if value == "uas" => SessionRefresher::Uas,
-                    _ => SessionRefresher::Uac,
-                };
-                negotiated_timer = Some((interval, refresher));
+                let wire_uac = refresher
+                    .as_deref()
+                    .is_some_and(|value| value.eq_ignore_ascii_case("uac"));
+                negotiated_timer = Some((interval, wire_uac));
             }
             if let Some(handle) = self.handles.get_mut(&handle_id) {
                 if let Some(call) = &mut handle.call {
@@ -1644,7 +1716,13 @@ impl Actor {
                 }
             }
         }
-        if let Some((interval, refresher)) = negotiated_timer {
+        if let Some((interval, wire_uac)) = negotiated_timer {
+            let call_uas = self
+                .handles
+                .get(&handle_id)
+                .and_then(|handle| handle.call.as_ref())
+                .is_some_and(|call| call.uas);
+            let refresher = SessionRefresher::from_wire(wire_uac, true, call_uas);
             self.install_session_timer(handle_id, interval, refresher);
         }
         if let Some(error) = media_error {

@@ -19,6 +19,37 @@ pub enum SessionRefresher {
     Uas,
 }
 
+impl SessionRefresher {
+    /// Converts the refresher role negotiated on the wire for one INVITE or
+    /// UPDATE transaction into the initial-INVITE orientation used in
+    /// [`SessionTimerState`]. RFC 4028 expresses `uac`/`uas` relative to the
+    /// transaction carrying the header, so the value flips meaning when the
+    /// original callee is the one sending the re-INVITE or UPDATE.
+    /// `transaction_uac` is whether this endpoint was the UAC of that
+    /// transaction; `call_uas` is whether it was the UAS of the initial
+    /// INVITE.
+    pub(crate) fn from_wire(wire_uac: bool, transaction_uac: bool, call_uas: bool) -> Self {
+        let we_refresh = wire_uac == transaction_uac;
+        if we_refresh != call_uas {
+            Self::Uac
+        } else {
+            Self::Uas
+        }
+    }
+
+    /// Wire token this endpoint should send in a session refresh request it
+    /// originates: `uac` when it currently performs refreshes, `uas` when
+    /// its peer does, preserving the roles across the renegotiation as RFC
+    /// 4028 Section 7.4 recommends.
+    pub(crate) fn wire_token(self, call_uas: bool) -> &'static str {
+        let we_refresh = matches!(
+            (self, call_uas),
+            (Self::Uac, false) | (Self::Uas, true)
+        );
+        if we_refresh { "uac" } else { "uas" }
+    }
+}
+
 /// Negotiated RFC 4028 session timer state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SessionTimerState {

@@ -78,6 +78,10 @@ impl Events {
     fn close(&self) {
         self.task.abort();
     }
+
+    fn buffered(&self) -> Vec<NuaEvent> {
+        self.events.lock().expect("event buffer poisoned").clone()
+    }
 }
 
 fn is_state(event: &NuaEvent, state: CallState) -> bool {
@@ -1341,6 +1345,86 @@ async fn session_timer_refreshes_established_call_with_update() {
             response_is(event, "update", 200)
         })
         .await;
+
+    caller.shutdown().await.unwrap();
+    callee.shutdown().await.unwrap();
+    caller_events.close();
+    callee_events.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_timer_callee_refreshes_when_uas_negotiated() {
+    let mut callee_config = test_config("bob");
+    callee_config.auto_answer = true;
+    callee_config.session_timer_secs = 1;
+    callee_config.min_se = 1;
+    let mut caller_config = test_config("alice");
+    caller_config.session_timer_secs = 1;
+    caller_config.min_se = 1;
+    let (callee, callee_rx) = Nua::start(callee_config).await.unwrap();
+    let (caller, caller_rx) = Nua::start(caller_config).await.unwrap();
+    let callee_events = Events::start(callee_rx);
+    let caller_events = Events::start(caller_rx);
+
+    // The caller defers the refresher role to the callee. RFC 4028 orients
+    // uac/uas along the transaction carrying the header, so once the callee
+    // starts refreshing with its own UPDATEs both sides must keep agreeing
+    // that the callee - and only the callee - refreshes.
+    let call = caller.handle(target("bob", callee.local_addrs()[0]));
+    call.invite(
+        RequestOptions::default().with_header("Session-Expires: 1;refresher=uas"),
+    )
+    .await
+    .unwrap();
+    callee_events
+        .wait_for("incoming INVITE", |event| {
+            matches!(event, NuaEvent::IInvite(_))
+        })
+        .await;
+    let ok = caller_events
+        .wait_for("INVITE 200", |event| response_is(event, "invite", 200))
+        .await;
+    assert!(
+        header_text(&ok, "Session-Expires").is_some_and(|value| value.contains("refresher=uas")),
+        "200 OK Session-Expires was {:?}",
+        header_text(&ok, "Session-Expires")
+    );
+    caller_events
+        .wait_for("caller ready", |event| is_state(event, CallState::Ready))
+        .await;
+    callee_events
+        .wait_for("callee ready", |event| is_state(event, CallState::Ready))
+        .await;
+
+    // The callee refreshes twice. If role conversion were wrong the caller
+    // would also believe it is the refresher and emit its own UPDATEs.
+    caller_events
+        .wait_for("first callee refresh UPDATE", |event| {
+            matches!(event, NuaEvent::IUpdate(_))
+        })
+        .await;
+    callee_events
+        .wait_for("first refresh UPDATE 200", |event| {
+            response_is(event, "update", 200)
+        })
+        .await;
+    caller_events
+        .wait_for("second callee refresh UPDATE", |event| {
+            matches!(event, NuaEvent::IUpdate(_))
+        })
+        .await;
+    callee_events
+        .wait_for("second refresh UPDATE 200", |event| {
+            response_is(event, "update", 200)
+        })
+        .await;
+    assert!(
+        !caller_events
+            .buffered()
+            .iter()
+            .any(|event| matches!(event, NuaEvent::RUpdate(_))),
+        "caller emitted its own session refresh UPDATE despite uas negotiation"
+    );
 
     caller.shutdown().await.unwrap();
     callee.shutdown().await.unwrap();

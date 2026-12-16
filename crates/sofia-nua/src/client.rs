@@ -139,7 +139,12 @@ impl Actor {
                 }
             };
             apply_common_headers(&mut message, &self.config, &contact_uri, true)?;
-            apply_session_timer_headers(&mut message, &self.config);
+            let renegotiation = if matches!(form, InviteForm::ReInvite) {
+                call.session_timer.map(|timer| (timer, call.uas))
+            } else {
+                None
+            };
+            apply_session_timer_headers(&mut message, &self.config, renegotiation);
             if let Some(offer) = offer {
                 set_payload(&mut message, "application/sdp", offer.into_bytes())?;
             }
@@ -200,6 +205,7 @@ impl Actor {
                 call.soa.set_user_sdp(sdp.clone()).map_err(NuaError::Soa)?;
             }
             let offer = call.generate_offer(self.config.media_enable)?;
+            let renegotiation = call.session_timer.map(|timer| (timer, call.uas));
             let dialog = handle.dialog.as_ref().ok_or(NuaError::DialogNotFound)?;
             let mut message = dialog
                 .leg
@@ -210,7 +216,7 @@ impl Actor {
                 &self.contact_uri_for_requests(),
                 true,
             )?;
-            apply_session_timer_headers(&mut message, &self.config);
+            apply_session_timer_headers(&mut message, &self.config, renegotiation);
             if let Some(offer) = offer {
                 set_payload(&mut message, "application/sdp", offer.into_bytes())?;
             }
