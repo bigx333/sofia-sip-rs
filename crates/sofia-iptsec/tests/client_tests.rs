@@ -367,6 +367,29 @@ fn unsupported_required_proxy_challenge_blocks_partial_retry() {
 }
 
 #[test]
+fn unsupported_digest_alternative_does_not_erase_supported_offer() {
+    let response = SipMessage::parse(
+        concat!(
+            "SIP/2.0 407 Proxy Authentication Required\r\n",
+            "Proxy-Authenticate: Digest realm=\"proxy\",nonce=\"nonce-md5\",algorithm=MD5,qop=\"auth\"\r\n",
+            "Proxy-Authenticate: Digest realm=\"proxy\",nonce=\"nonce-sha512\",algorithm=SHA-512\r\n",
+            "Content-Length:0\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut client = AuthClient::new();
+    client.add_sip_challenges(&response).unwrap();
+    client.add_credentials(AuthCredentials::new("Digest", "proxy", "user", "pass"));
+
+    assert!(client.has_authorization());
+    let mut request = SipMessage::request_str(SipMethod::Register, "sip:example").unwrap();
+    assert!(client.authenticate_sip(&mut request).unwrap());
+    let authorization = sip_authorization(&request, true);
+    assert_eq!(param(&authorization, "algorithm").as_deref(), Some("MD5"));
+}
+
+#[test]
 fn server_and_proxy_realms_are_independent() {
     let server_challenge = parse_auth("Digest algorithm=MD5,nonce=\"same\",realm=\"[::1]\"");
     let proxy_challenge = parse_auth("Digest algorithm=MD5,nonce=\"same\",realm=\"\\\"realm\\\"\"");

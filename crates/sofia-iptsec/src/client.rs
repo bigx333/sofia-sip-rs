@@ -333,6 +333,14 @@ impl AuthClient {
             .iter_mut()
             .find(|entry| entry.has_same_identity(target, "Digest", &realm))
         {
+            if !entry.unsupported
+                && (target != AuthTarget::Server || entry.in_latest_server_response)
+            {
+                // Multiple challenges in one protection space are alternatives.
+                // Keep an offer this client can answer instead of erasing it
+                // merely because an unsupported alternative was listed later.
+                return;
+            }
             entry.digest = None;
             entry.cnonce = None;
             entry.nonce_count = 0;
