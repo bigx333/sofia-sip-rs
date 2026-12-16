@@ -1067,6 +1067,40 @@ async fn stateless_agent_still_processes_existing_dialog_statefully() {
     client.shutdown().await;
 }
 
+async fn next_stateless_request(agent: &NtaAgent) -> SipMessage {
+    timeout(TokioDuration::from_secs(2), async {
+        loop {
+            if let Some(NtaEvent::StatelessRequest { request, .. }) = agent.next_event().await {
+                return request;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for stateless request")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stateless_agent_publishes_unmatched_ack_and_cancel_for_forwarding() {
+    let mut proxy_config = test_config();
+    proxy_config.stateless = true;
+    let (proxy, proxy_addr) = agent_with_config(TransportProtocol::Udp, proxy_config).await;
+    let (client, _) = udp_agent().await;
+    let uri = format!("sip:bob@{proxy_addr};transport=udp");
+
+    let cancel = request(SipMethod::Cancel, uri.clone(), "stateless-cancel", 1);
+    client.msg_tsend(&cancel, None).await.unwrap();
+    let forwarded_cancel = next_stateless_request(&proxy).await;
+    assert_eq!(forwarded_cancel.cseq().unwrap().method, SipMethod::Cancel);
+
+    let ack = request(SipMethod::Ack, uri, "stateless-ack", 1);
+    client.msg_tsend(&ack, None).await.unwrap();
+    let forwarded_ack = next_stateless_request(&proxy).await;
+    assert_eq!(forwarded_ack.cseq().unwrap().method, SipMethod::Ack);
+
+    proxy.shutdown().await;
+    client.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stateless_proxy_forwards_request_and_strips_via_on_response() {
     let (server, server_addr) = udp_agent().await;

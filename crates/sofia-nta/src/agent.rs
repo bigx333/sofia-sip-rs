@@ -1198,6 +1198,9 @@ async fn process_request(
         return;
     }
 
+    let dialog_leg = core.legs.match_dialog(&request);
+    let forward_statelessly = core.config.stateless && dialog_leg.is_none();
+
     if method == Some(SipMethod::Ack) {
         if let Some(transaction) = core.incoming.find_ack_or_cancel_match(&request) {
             transaction.handle_ack().await;
@@ -1206,6 +1209,13 @@ async fn process_request(
                 request,
             })
             .await;
+        } else if forward_statelessly {
+            // A stateless proxy does not retain the INVITE server transaction
+            // needed to distinguish hop-by-hop from end-to-end ACKs. Like
+            // upstream's message callback, expose it for stateless forwarding
+            // instead of dropping it.
+            core.emit_event(NtaEvent::StatelessRequest { request, transport })
+                .await;
         } else if let Some(leg) = core.legs.match_request(&request) {
             core.emit_event(NtaEvent::EndToEndAckReceived { request, leg })
                 .await;
@@ -1214,7 +1224,15 @@ async fn process_request(
     }
 
     if method == Some(SipMethod::Cancel) {
-        process_cancel(core, request, transport).await;
+        if forward_statelessly && core.incoming.find_ack_or_cancel_match(&request).is_none() {
+            // Without a locally stored INVITE transaction a stateless proxy
+            // cannot answer CANCEL authoritatively; forwarding it is the only
+            // way downstream cancellation can happen.
+            core.emit_event(NtaEvent::StatelessRequest { request, transport })
+                .await;
+        } else {
+            process_cancel(core, request, transport).await;
+        }
         return;
     }
 
@@ -1253,7 +1271,6 @@ async fn process_request(
         return;
     }
 
-    let dialog_leg = core.legs.match_dialog(&request);
     if core.config.stateless && dialog_leg.is_none() {
         core.emit_event(NtaEvent::StatelessRequest { request, transport })
             .await;
