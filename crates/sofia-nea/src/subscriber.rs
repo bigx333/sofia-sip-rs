@@ -304,6 +304,7 @@ struct ClientSubscriptionState {
     granted_expires: Option<u32>,
     notify_received: bool,
     expires_from_notify: bool,
+    initial_notify_expires: Option<u32>,
     dialog_active: bool,
     outstanding: Option<SubscribeKind>,
     closed: bool,
@@ -602,6 +603,7 @@ impl NeaClient {
                     granted_expires: None,
                     notify_received: false,
                     expires_from_notify: false,
+                    initial_notify_expires: None,
                     dialog_active: true,
                     outstanding: None,
                     closed: false,
@@ -959,9 +961,15 @@ async fn process_notify(
                 ));
             }
             SubState::Pending | SubState::Active | SubState::Extended => {
+                let initial_notification = state.substate == SubState::Embryonic;
                 state.substate = parsed_state.state;
                 if let Some(expires) = parsed_state.expires {
-                    install_notify_expiration(&mut state, expires, expiration_is_authoritative);
+                    install_notify_expiration(
+                        &mut state,
+                        expires,
+                        expiration_is_authoritative,
+                        initial_notification,
+                    );
                 }
             }
             SubState::Embryonic => {
@@ -1089,9 +1097,14 @@ async fn send_subscribe(
             // can reach the wire. NTA starts the transaction actor before
             // send_request returns, so resetting afterwards can erase a fast
             // early NOTIFY on loopback or tightly coupled proxies.
-            saved_notify_tracking = Some((state.notify_received, state.expires_from_notify));
+            saved_notify_tracking = Some((
+                state.notify_received,
+                state.expires_from_notify,
+                state.initial_notify_expires,
+            ));
             state.notify_received = false;
             state.expires_from_notify = false;
+            state.initial_notify_expires = None;
         }
         state.outstanding = Some(kind);
     }
@@ -1131,8 +1144,11 @@ async fn send_subscribe(
     }
 }
 
-fn restore_notify_tracking(subscription: &Arc<SubscriptionInner>, saved: Option<(bool, bool)>) {
-    let Some((notify_received, expires_from_notify)) = saved else {
+fn restore_notify_tracking(
+    subscription: &Arc<SubscriptionInner>,
+    saved: Option<(bool, bool, Option<u32>)>,
+) {
+    let Some((notify_received, expires_from_notify, initial_notify_expires)) = saved else {
         return;
     };
     let mut state = subscription
@@ -1144,6 +1160,9 @@ fn restore_notify_tracking(subscription: &Arc<SubscriptionInner>, saved: Option<
     // Preserve any independent NOTIFY state that may have arrived meanwhile.
     state.notify_received |= notify_received;
     state.expires_from_notify |= expires_from_notify;
+    if state.initial_notify_expires.is_none() {
+        state.initial_notify_expires = initial_notify_expires;
+    }
 }
 
 async fn build_subscribe(
@@ -1340,9 +1359,26 @@ fn install_notify_expiration(
     state: &mut ClientSubscriptionState,
     expires: u32,
     authoritative: bool,
+    initial_notification: bool,
 ) {
     if authoritative {
         state.expires_from_notify = true;
+        if initial_notification {
+            // A new subscription's first NOTIFY is sent immediately after the
+            // subscription is created, so its countdown is also a conservative
+            // lease estimate. Unlike ordinary event updates, it can therefore
+            // constrain a later response that omits expiration information.
+            state.initial_notify_expires = Some(
+                state
+                    .initial_notify_expires
+                    .map_or(expires, |previous| previous.min(expires)),
+            );
+            state.granted_expires = Some(
+                state
+                    .granted_expires
+                    .map_or(expires, |previous| previous.min(expires)),
+            );
+        }
         install_expiration(state, expires);
     } else if state.expires_at.is_none() {
         // RFC 3265 compatibility synthesizes a one-hour expiration when the
@@ -1373,13 +1409,28 @@ fn apply_successful_subscribe_response(
             SubscribeKind::Refresh => true,
             SubscribeKind::Unsubscribe => false,
         };
+        if let Some(expires) = expires {
+            // Record the explicit response lease even when an early NOTIFY
+            // wins the deadline ordering race. For a new dialog, the first
+            // NOTIFY is the initial notification; when it deliberately
+            // shortened the response lease, keep the shorter value as the
+            // conservative fallback. Ordinary event-update countdowns never
+            // become leases.
+            let transaction_is_initial =
+                matches!(kind, SubscribeKind::Initial | SubscribeKind::Resubscribe)
+                    && state.expires_from_notify;
+            let lease = if transaction_is_initial {
+                state
+                    .initial_notify_expires
+                    .map_or(expires, |notify| notify.min(expires))
+            } else {
+                expires
+            };
+            state.granted_expires = (lease > 0).then_some(lease);
+        }
         if response_is_authoritative {
             if let Some(expires) = expires {
                 install_expiration(state, expires);
-                // Only SUBSCRIBE responses describe a newly granted lease.
-                // NOTIFY expires parameters are countdowns on the current
-                // subscription, so they must not become the fallback lease.
-                state.granted_expires = (expires > 0).then_some(expires);
             } else if !state.expires_from_notify {
                 // RFC 6665 requires successful responses to carry Expires, but
                 // legacy peers sometimes omit it. In that case a successful
@@ -1437,6 +1488,7 @@ fn recreate_dialog(inner: &Arc<ClientInner>, subscription: &Arc<SubscriptionInne
     state.dialog_active = true;
     state.notify_received = false;
     state.expires_from_notify = false;
+    state.initial_notify_expires = None;
     state.granted_expires = None;
 }
 
@@ -1577,6 +1629,7 @@ mod tests {
             granted_expires: None,
             notify_received: true,
             expires_from_notify: false,
+            initial_notify_expires: None,
             dialog_active,
             outstanding: None,
             closed: false,
@@ -1624,7 +1677,7 @@ mod tests {
         let mut state = client_state(SubState::Active, true);
         let response_deadline = Instant::now() + Duration::from_secs(2);
         state.expires_at = Some(response_deadline);
-        install_notify_expiration(&mut state, 3600, false);
+        install_notify_expiration(&mut state, 3600, false, false);
         assert_eq!(state.expires_at, Some(response_deadline));
         assert!(!state.expires_from_notify);
     }
@@ -1632,7 +1685,7 @@ mod tests {
     #[test]
     fn response_can_replace_compatibility_default_expiration() {
         let mut state = client_state(SubState::Active, true);
-        install_notify_expiration(&mut state, 3600, false);
+        install_notify_expiration(&mut state, 3600, false, false);
         assert!(state.expires_at.is_some());
         apply_successful_subscribe_response(&mut state, SubscribeKind::Initial, Some(2));
         assert!(state
@@ -1644,7 +1697,7 @@ mod tests {
     fn missing_refresh_expiration_renews_with_the_requested_lifetime() {
         let mut state = client_state(SubState::Active, true);
         state.desired_expires = 2;
-        install_notify_expiration(&mut state, 3600, false);
+        install_notify_expiration(&mut state, 3600, false, false);
         let before = Instant::now();
         apply_successful_subscribe_response(&mut state, SubscribeKind::Refresh, None);
         assert!(state
@@ -1668,11 +1721,43 @@ mod tests {
     }
 
     #[test]
+    fn early_notify_cap_is_retained_when_response_arrives_later() {
+        let mut state = client_state(SubState::Active, true);
+        state.desired_expires = 4;
+        install_notify_expiration(&mut state, 1, true, true);
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Initial, Some(1));
+        assert_eq!(state.granted_expires, Some(1));
+        state.expires_from_notify = false;
+        state.initial_notify_expires = None;
+        let before = Instant::now();
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Refresh, None);
+        assert!(state
+            .expires_at
+            .is_some_and(|deadline| deadline < before + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn initial_notify_cap_is_retained_when_it_arrives_after_response() {
+        let mut state = client_state(SubState::Active, true);
+        state.desired_expires = 4;
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Initial, Some(4));
+        install_notify_expiration(&mut state, 1, true, true);
+        assert_eq!(state.granted_expires, Some(1));
+        state.expires_from_notify = false;
+        state.initial_notify_expires = None;
+        let before = Instant::now();
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Refresh, None);
+        assert!(state
+            .expires_at
+            .is_some_and(|deadline| deadline < before + Duration::from_secs(2)));
+    }
+
+    #[test]
     fn notify_countdown_does_not_become_the_refresh_fallback_lease() {
         let mut state = client_state(SubState::Active, true);
         state.desired_expires = 4;
         apply_successful_subscribe_response(&mut state, SubscribeKind::Initial, Some(4));
-        install_notify_expiration(&mut state, 1, true);
+        install_notify_expiration(&mut state, 1, true, false);
         // Sending the refresh starts a new transaction-correlated notification
         // window, so the earlier countdown no longer blocks response handling.
         state.expires_from_notify = false;
@@ -1687,7 +1772,7 @@ mod tests {
     fn missing_refresh_expiration_preserves_a_current_notify_grant() {
         let mut state = client_state(SubState::Active, true);
         state.desired_expires = 4;
-        install_notify_expiration(&mut state, 1, true);
+        install_notify_expiration(&mut state, 1, true, false);
         let before = Instant::now();
         apply_successful_subscribe_response(&mut state, SubscribeKind::Refresh, None);
         assert!(state
@@ -1698,7 +1783,7 @@ mod tests {
     #[test]
     fn explicit_notify_expiration_is_authoritative() {
         let mut state = client_state(SubState::Active, true);
-        install_notify_expiration(&mut state, 2, true);
+        install_notify_expiration(&mut state, 2, true, false);
         assert!(state.expires_from_notify);
         apply_successful_subscribe_response(&mut state, SubscribeKind::Initial, Some(4));
         assert!(state
