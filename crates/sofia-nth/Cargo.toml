@@ -8,6 +8,12 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bytes = { workspace = true }
+rustls = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tracing = { workspace = true }
 sofia-http = { workspace = true }
 sofia-msg = { workspace = true }
 sofia-su = { workspace = true }
