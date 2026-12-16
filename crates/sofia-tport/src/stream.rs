@@ -323,20 +323,28 @@ async fn stream_read_loop(
         }
     }
 
-    // A peer that half-closes to terminate a close-delimited message can
-    // still receive on its own read side. When end-of-stream completed such
-    // a message, the connection stays pooled and writable so a reply can
-    // travel the same connection; otherwise end-of-stream evicts it.
-    let mut completed_at_eof = false;
+    // A peer that half-closes to terminate a close-delimited request can
+    // still receive on its own read side, so that connection stays pooled
+    // and writable for the reply. A close-delimited *response* means the
+    // opposite: the peer finished the exchange and closed its side of the
+    // connection entirely (HTTP `Connection: close` semantics), so keeping
+    // it would route the next request into a dead socket. Requests and
+    // responses are indistinguishable by close type alone, so the last
+    // completed message decides.
+    let mut reply_pending_at_eof = false;
     if !fatal_error {
         match parser.finish() {
             Ok(messages) => {
-                completed_at_eof = !messages.is_empty();
+                reply_pending_at_eof = messages
+                    .last()
+                    .is_some_and(|message| message.start_line.is_request());
                 let _ = emit_messages(messages, &context).await;
             }
             Err(batch_error) => {
                 let (messages, error) = batch_error.into_parts();
-                completed_at_eof = !messages.is_empty();
+                reply_pending_at_eof = messages
+                    .last()
+                    .is_some_and(|message| message.start_line.is_request());
                 let _ = emit_messages(messages, &context).await;
                 if !matches!(error, sofia_msg::MsgError::IncompleteMessage) {
                     context.stats.record_recv_error();
@@ -351,7 +359,7 @@ async fn stream_read_loop(
         }
     }
 
-    if !(clean_eof && completed_at_eof) {
+    if !(clean_eof && reply_pending_at_eof) {
         remove_stream_connection(
             &context.connections,
             context.remote_addr,

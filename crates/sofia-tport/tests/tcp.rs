@@ -456,3 +456,58 @@ async fn tcp_oversized_complete_message_drops_connection() {
 
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn http_close_delimited_response_evicts_connection() {
+    // HTTP close-delimited responses end the whole connection (unlike a SIP
+    // half-close): the server will never read again, so the transport must
+    // not pool the dead socket for the next request.
+    let listener = tokio::net::TcpListener::bind(loopback()).await.unwrap();
+    let server_addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = vec![0_u8; 1024];
+        let _ = socket.read(&mut request).await.unwrap();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nbody-bytes")
+            .await
+            .unwrap();
+        // Closing the socket entirely is what HTTP `Connection: close`
+        // means; there is no half-close-and-keep-reading semantic.
+    });
+
+    let client = TcpTransport::connect(server_addr, TportConfig::default().http_framing())
+        .await
+        .unwrap();
+    client
+        .send_to(
+            server_addr,
+            b"GET / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+
+    let message = timeout(TEST_TIMEOUT, client.recv())
+        .await
+        .expect("close-delimited response missing")
+        .unwrap();
+    assert!(message.message.start_line.is_status());
+
+    // The completed message was a response, so end-of-stream evicts the
+    // dead connection instead of pooling it for the next request.
+    let mut evicted = false;
+    for _ in 0..50 {
+        if client.connection_count().await == 0 {
+            evicted = true;
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        evicted,
+        "dead close-delimited response connection stayed pooled"
+    );
+
+    server.await.unwrap();
+    client.shutdown().await;
+}
