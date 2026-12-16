@@ -606,9 +606,11 @@ async fn establish_client_connection(
     }
 }
 
+// Both stream types are large, so the variants are boxed: one allocation
+// per accepted connection, negligible against the handshake round-trips.
 enum AcceptedWebSocket {
-    Plain(WebSocketStream<TcpStream>),
-    Secure(WebSocketStream<TlsStream<TcpStream>>),
+    Plain(Box<WebSocketStream<TcpStream>>),
+    Secure(Box<WebSocketStream<TlsStream<TcpStream>>>),
 }
 
 /// Performs the network handshake for an accepted connection. Registration
@@ -624,7 +626,7 @@ async fn accept_ws_handshake(
     match inner.protocol {
         TransportProtocol::Ws => {
             let websocket = accept_websocket(tcp).await?;
-            Ok((AcceptedWebSocket::Plain(websocket), local_addr))
+            Ok((AcceptedWebSocket::Plain(Box::new(websocket)), local_addr))
         }
         TransportProtocol::Wss => {
             let server_config = inner
@@ -636,7 +638,7 @@ async fn accept_ws_handshake(
             let tls = acceptor.accept(tcp).await?;
             let stream = TlsStream::Server(tls);
             let websocket = accept_websocket(stream).await?;
-            Ok((AcceptedWebSocket::Secure(websocket), local_addr))
+            Ok((AcceptedWebSocket::Secure(Box::new(websocket)), local_addr))
         }
         other => Err(TportError::UnsupportedProtocol(other.to_string())),
     }
@@ -814,18 +816,14 @@ fn spawn_accept_loop(listener: TcpListener, inner: &Arc<WsTransportInner>) -> Jo
                             _ = shutdown_rx.changed() => None,
                         };
                         let registered = match handshake {
-                            Some(Ok((AcceptedWebSocket::Plain(websocket), local_addr))) => {
-                                Some(
-                                    register_ws_connection(&inner, websocket, local_addr, remote_addr)
-                                        .await,
-                                )
-                            }
-                            Some(Ok((AcceptedWebSocket::Secure(websocket), local_addr))) => {
-                                Some(
-                                    register_ws_connection(&inner, websocket, local_addr, remote_addr)
-                                        .await,
-                                )
-                            }
+                            Some(Ok((AcceptedWebSocket::Plain(websocket), local_addr))) => Some(
+                                register_ws_connection(&inner, *websocket, local_addr, remote_addr)
+                                    .await,
+                            ),
+                            Some(Ok((AcceptedWebSocket::Secure(websocket), local_addr))) => Some(
+                                register_ws_connection(&inner, *websocket, local_addr, remote_addr)
+                                    .await,
+                            ),
                             Some(Err(error)) => {
                                 debug!(%remote_addr, %error, "WebSocket accept handshake failed");
                                 None
@@ -867,8 +865,8 @@ mod tests {
         // Endpoints behind virtual hosts reject an upgrade whose Host header
         // is a bare resolved IP; the certificate/server name must be used.
         let target: SocketAddr = "127.0.0.1:8443".parse().unwrap();
-        let uri = websocket_uri(TransportProtocol::Wss, target, Some("sip.example.com"), "/")
-            .unwrap();
+        let uri =
+            websocket_uri(TransportProtocol::Wss, target, Some("sip.example.com"), "/").unwrap();
         assert_eq!(uri, "wss://sip.example.com:8443/");
     }
 

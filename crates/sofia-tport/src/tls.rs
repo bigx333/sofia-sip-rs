@@ -372,9 +372,13 @@ fn spawn_accept_loop(listener: TcpListener, inner: &Arc<TlsTransportInner>) -> J
                         };
                         match handshake {
                             Some(Ok((tls_stream, local_addr))) => {
-                                if let Err(error) =
-                                    register_tls_connection(&inner, tls_stream, local_addr, remote_addr)
-                                        .await
+                                if let Err(error) = register_tls_connection(
+                                    &inner,
+                                    tls_stream,
+                                    local_addr,
+                                    remote_addr,
+                                )
+                                .await
                                 {
                                     debug!(%remote_addr, %error, "TLS accept registration failed");
                                 }

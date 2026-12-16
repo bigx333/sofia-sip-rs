@@ -11,7 +11,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 
-use common::{http_pipelined_pair, loopback, sip_invite, sip_message_with_body, sip_ok, TEST_TIMEOUT};
+use common::{
+    http_pipelined_pair, loopback, sip_invite, sip_message_with_body, sip_ok, TEST_TIMEOUT,
+};
 use futures_util::FutureExt;
 
 #[tokio::test]
