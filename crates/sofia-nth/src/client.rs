@@ -744,12 +744,7 @@ async fn write_and_read_response(
         trace!(%error, "client request flush failed");
         return Err(error.into());
     }
-    read_response(
-        &mut connection.stream,
-        method,
-        MAX_RESPONSE_BODY_SIZE,
-    )
-    .await
+    read_response(&mut connection.stream, method, MAX_RESPONSE_BODY_SIZE).await
 }
 
 fn proxy_endpoint(config: &NthClientConfig) -> Result<Option<Endpoint>> {

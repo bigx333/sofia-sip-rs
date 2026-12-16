@@ -103,7 +103,10 @@ async fn read_raw_request_head(stream: &mut TcpStream) -> Vec<u8> {
         if request.windows(4).any(|window| window == b"\r\n\r\n") {
             return request;
         }
-        assert!(request.len() < 16 * 1024, "request head is unreasonably large");
+        assert!(
+            request.len() < 16 * 1024,
+            "request head is unreasonably large"
+        );
     }
 }
 
@@ -230,11 +233,9 @@ async fn tls_connection_close_includes_close_notify() {
         .unwrap()
         .to_owned();
     let mut tls = connector.connect(name, tcp).await.unwrap();
-    tls.write_all(
-        b"GET /close HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-    )
-    .await
-    .unwrap();
+    tls.write_all(b"GET /close HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
     tls.flush().await.unwrap();
 
     let mut response = Vec::new();
