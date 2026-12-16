@@ -323,8 +323,8 @@ impl NtaAgent {
     /// Creates and registers a client-side dialog leg from an INVITE client
     /// transaction and one of its responses. The response must establish or
     /// belong to the dialog (normally a reliable provisional or final 2xx with
-    /// a To tag). Record-Route and Contact information in the response become
-    /// the leg route set and remote target.
+    /// a To tag). Dialog-creating responses determine the route set, while
+    /// in-dialog 2xx responses refresh only the remote target.
     pub fn leg_from_outgoing(
         &self,
         transaction: &OutgoingHandle,
@@ -394,19 +394,8 @@ impl NtaAgent {
             }
             leg
         };
-        let record_routes: Vec<_> = response.record_routes().into_iter().cloned().collect();
-        let target = response
-            .contacts()
-            .first()
-            .map(|contact| contact.url.clone());
-        if !record_routes.is_empty() {
-            leg.client_route(&record_routes, target);
-        } else if let Some(contact) = response.contacts().first() {
-            // A response without Record-Route can refresh the remote target,
-            // but its absence must not erase an already established dialog
-            // route set and strand the proxies in that path.
-            leg.set_remote_target(contact);
-        }
+        let dialog_creating = request.to().and_then(|to| to.tag.as_ref()).is_none();
+        apply_response_dialog_routing(&leg, response, dialog_creating);
         self.insert_leg(leg.clone());
         Ok(leg)
     }
@@ -1549,6 +1538,34 @@ fn requires_100rel(response: &SipMessage) -> bool {
                 .any(|item| item.eq_ignore_ascii_case(b"100rel")),
             _ => false,
         })
+}
+
+fn apply_response_dialog_routing(leg: &Leg, response: &SipMessage, dialog_creating: bool) {
+    let record_routes: Vec<_> = response.record_routes().into_iter().cloned().collect();
+    let target = response
+        .contacts()
+        .first()
+        .map(|contact| contact.url.clone());
+    if dialog_creating {
+        // RFC 3261 Section 12.1.2 makes the dialog-creating response
+        // authoritative for the client route set. In particular, a final
+        // response without Record-Route replaces routes learned from an early
+        // provisional response with the empty set.
+        leg.client_route(&record_routes, target);
+        return;
+    }
+
+    // Responses inside an existing dialog never recompute its route set. A
+    // 2xx to a target-refresh request updates only the remote target when it
+    // carries Contact (RFC 3261 Section 12.2.1.2).
+    let success = response
+        .status_line()
+        .is_some_and(|line| (200..300).contains(&line.status));
+    if success {
+        if let Some(contact) = response.contacts().first() {
+            leg.set_remote_target(contact);
+        }
+    }
 }
 
 fn strict_route_request_uri(leg: &Leg, request: &SipMessage) -> Option<Url> {

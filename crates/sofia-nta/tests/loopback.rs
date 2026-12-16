@@ -1379,7 +1379,7 @@ async fn send_ack_reuses_registered_dialog_route_set() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn contact_refresh_without_record_route_preserves_route_set() {
+async fn final_response_without_record_route_replaces_early_routes() {
     let (server, server_addr) = udp_agent().await;
     let (client, _) = udp_agent().await;
     let uri = format!("sip:bob@{server_addr};transport=udp");
@@ -1413,10 +1413,60 @@ async fn contact_refresh_without_record_route_preserves_route_set() {
     let confirmed_leg = client
         .leg_from_outgoing(&outgoing, &final_response)
         .unwrap();
+    assert!(
+        confirmed_leg.route_set().is_empty(),
+        "the dialog-creating 2xx without Record-Route must replace the provisional route set"
+    );
+
+    server.shutdown().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_dialog_contact_refresh_without_record_route_preserves_route_set() {
+    let (server, server_addr) = udp_agent().await;
+    let (client, _) = udp_agent().await;
+    let uri = format!("sip:bob@{server_addr};transport=udp");
+    let initial = client
+        .send_request(request(
+            SipMethod::Invite,
+            uri.clone(),
+            "in-dialog-route-refresh",
+            1,
+        ))
+        .await
+        .unwrap();
+    let (initial_incoming, _) = next_incoming(&server).await;
+    server.leg_from_incoming(&initial_incoming).unwrap();
+    initial_incoming.reply(200, None).await.unwrap();
+    let initial_final = next_response(&initial).await;
+    let client_leg = client.leg_from_outgoing(&initial, &initial_final).unwrap();
+    client_leg.client_route(
+        &[NameAddr::parse(format!("<sip:{server_addr};transport=udp;lr>").as_bytes()).unwrap()],
+        Some(sofia_url::Url::parse(&uri).unwrap()),
+    );
+
+    let reinvite = client
+        .send_leg_request(&client_leg, SipMethod::Invite)
+        .await
+        .unwrap();
+    let (reinvite_incoming, _) = next_incoming(&server).await;
+    assert_eq!(reinvite_incoming.method(), SipMethod::Invite);
+    let mut ok =
+        sofia_nta::stateless::build_response(&reinvite_incoming.request(), 200, None, None, None)
+            .unwrap();
+    let contacts =
+        Contact::parse_list(format!("<sip:bob@{server_addr};transport=udp>").as_bytes()).unwrap();
+    ok.set_typed_header("Contact", SipHeaderValue::Contact(contacts));
+    reinvite_incoming.reply_message(ok).await.unwrap();
+    let final_response = next_response(&reinvite).await;
+    let refreshed_leg = client
+        .leg_from_outgoing(&reinvite, &final_response)
+        .unwrap();
     assert_eq!(
-        confirmed_leg.route_set().len(),
+        refreshed_leg.route_set().len(),
         1,
-        "Contact refresh without Record-Route must not erase the dialog route set"
+        "an in-dialog Contact refresh without Record-Route must preserve the confirmed route set"
     );
 
     server.shutdown().await;
