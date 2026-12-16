@@ -1190,3 +1190,63 @@ async fn dropping_idle_endpoints_releases_their_transports() {
         .unwrap_or_else(|_| panic!("transport {addr} remained bound after endpoint drop"));
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reliable_revisions_survive_a_fallback_view_switch() {
+    let package = presence_package()
+        .reliable(true)
+        .with_throttle(Duration::from_millis(300), Duration::ZERO);
+    let peers = peers(
+        package,
+        NeaServerConfig::fast_test().with_authorization_policy(AuthorizationPolicy::Automatic),
+        NeaClientConfig::fast_test().with_local_uri("sip:watcher@localhost.invalid"),
+    )
+    .await;
+    assert!(peers
+        .server
+        .update_event(
+            &peers.event,
+            EventUpdate::pending_payload("application/x-test+xml", "pending-initial"),
+        )
+        .await
+        .unwrap());
+
+    peers
+        .client
+        .subscribe(
+            SubscribeRequest::new(target(peers.server_addr), "presence")
+                .with_accept("application/x-test+xml")
+                .with_expires(2)
+                .with_local("sip:watcher@localhost.invalid"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_subscribe_response(&peers.client_events, SubscribeKind::Initial)
+            .await
+            .0,
+        200
+    );
+    let initial = wait_notify(&peers.client_events, SubState::Active).await;
+    assert_eq!(initial.payload.as_ref(), b"pending-initial");
+
+    for payload in ["authorized-revision-1", "authorized-revision-2"] {
+        peers
+            .server
+            .update_event(
+                &peers.event,
+                EventUpdate::payload("application/x-test+xml", payload),
+            )
+            .await
+            .unwrap();
+    }
+
+    let first = wait_notify(&peers.client_events, SubState::Active).await;
+    assert_eq!(first.payload.as_ref(), b"authorized-revision-1");
+    let second = wait_notify(&peers.client_events, SubState::Active).await;
+    assert_eq!(second.payload.as_ref(), b"authorized-revision-2");
+
+    peers.client_events.close();
+    peers.client.close().await;
+    peers.server.close().await;
+}

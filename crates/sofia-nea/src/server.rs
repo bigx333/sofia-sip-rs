@@ -1663,7 +1663,7 @@ fn prune_reliable_queues(inner: &Arc<ServerInner>) {
         .collect::<Vec<_>>();
     let mut constraints: HashMap<(String, String, PayloadAudience), u64> = HashMap::new();
     for subscriber in subscribers {
-        let (event_name, content_type, audience, delivered) = {
+        let (event_name, content_type, logical_audience, actual_audience, delivered) = {
             let state = subscriber.state.lock().expect("subscriber mutex poisoned");
             if state.substate == SubState::Terminated {
                 continue;
@@ -1671,14 +1671,25 @@ fn prune_reliable_queues(inner: &Arc<ServerInner>) {
             (
                 subscriber.event.name(),
                 state.content_type.clone(),
+                if state.fake {
+                    PayloadAudience::Pending
+                } else {
+                    PayloadAudience::Authorized
+                },
                 state.view_audience,
                 state.last_sent_revision,
             )
         };
-        constraints
-            .entry((event_name, content_type, audience))
-            .and_modify(|sequence| *sequence = (*sequence).min(delivered))
-            .or_insert(delivered);
+        // A subscriber currently using fallback content can switch to its
+        // logical audience when that exact view appears later. Retain both
+        // queues so the first revision published in the new view is not
+        // discarded as unclaimed while delivery is throttled.
+        for audience in [logical_audience, actual_audience] {
+            constraints
+                .entry((event_name.clone(), content_type.clone(), audience))
+                .and_modify(|sequence| *sequence = (*sequence).min(delivered))
+                .or_insert(delivered);
+        }
     }
 
     let mut grouped: HashMap<String, Vec<(String, PayloadAudience, u64)>> = HashMap::new();
