@@ -1094,3 +1094,40 @@ async fn reliable_queues_are_pruned_independently_for_multiple_payload_views() {
     peers.client.close().await;
     peers.server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_second_subscription_reports_nonzero_expiry_and_refreshes_early() {
+    let package = presence_package().with_expires(1, 1, 4);
+    let peers = peers(
+        package,
+        NeaServerConfig::fast_test().with_authorization_policy(AuthorizationPolicy::Automatic),
+        NeaClientConfig::fast_test().with_local_uri("sip:watcher@localhost.invalid"),
+    )
+    .await;
+
+    let subscription = peers
+        .client
+        .subscribe(subscribe_request(peers.server_addr, "presence", 1))
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_subscribe_response(&peers.client_events, SubscribeKind::Initial)
+            .await
+            .0,
+        200
+    );
+    let active = wait_notify(&peers.client_events, SubState::Active).await;
+    assert_eq!(active.state.expires, Some(1));
+    assert_eq!(wait_server_refresh(&peers.server).await, 1);
+    assert_eq!(
+        wait_subscribe_response(&peers.client_events, SubscribeKind::Refresh)
+            .await
+            .0,
+        200
+    );
+
+    subscription.close();
+    peers.client_events.close();
+    peers.client.close().await;
+    peers.server.close().await;
+}

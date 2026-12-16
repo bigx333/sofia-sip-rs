@@ -1374,7 +1374,8 @@ async fn maybe_notify(inner: &Arc<ServerInner>, subscriber_id: u64, force: bool)
         let mut subscription_state = state.subscription_state();
         if subscription_state.state != SubState::Terminated {
             let remaining = state.expires_at.saturating_duration_since(now);
-            subscription_state.expires = Some(remaining.as_secs().min(u64::from(u32::MAX)) as u32);
+            subscription_state.expires =
+                Some(ceil_seconds(remaining).min(u64::from(u32::MAX)) as u32);
         }
         state.notify_outstanding = true;
         state.notify_final = subscription_state.state == SubState::Terminated;
@@ -1497,6 +1498,12 @@ async fn build_notify(
         request.set_body(preparation.revision.payload.clone().unwrap_or_default());
     }
     Ok(request)
+}
+
+fn ceil_seconds(duration: Duration) -> u64 {
+    duration
+        .as_secs()
+        .saturating_add(u64::from(duration.subsec_nanos() != 0))
 }
 
 fn clear_notify_outstanding(subscriber: &Arc<SubscriberInner>) {
@@ -1899,6 +1906,14 @@ fn accept_q_value(q: Option<&[u8]>) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remaining_expiration_is_rounded_up_to_a_positive_second() {
+        assert_eq!(ceil_seconds(Duration::ZERO), 0);
+        assert_eq!(ceil_seconds(Duration::from_millis(1)), 1);
+        assert_eq!(ceil_seconds(Duration::from_millis(999)), 1);
+        assert_eq!(ceil_seconds(Duration::from_secs(1)), 1);
+    }
 
     #[test]
     fn accept_q_values_preserve_fractional_preferences() {

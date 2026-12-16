@@ -1246,6 +1246,14 @@ async fn monitor_subscribe_response(
     }
 }
 
+fn refresh_delay(expires: u32) -> Duration {
+    if expires > 60 {
+        Duration::from_secs(u64::from(expires - 30))
+    } else {
+        Duration::from_millis(u64::from(expires) * 500)
+    }
+}
+
 fn install_expiration(state: &mut ClientSubscriptionState, expires: u32) {
     let now = Instant::now();
     if expires == 0 {
@@ -1254,12 +1262,7 @@ fn install_expiration(state: &mut ClientSubscriptionState, expires: u32) {
         return;
     }
     state.expires_at = Some(now + Duration::from_secs(u64::from(expires)));
-    let refresh_after = if expires > 60 {
-        expires - 30
-    } else {
-        (expires / 2).max(1)
-    };
-    state.refresh_at = Some(now + Duration::from_secs(u64::from(refresh_after)));
+    state.refresh_at = Some(now + refresh_delay(expires));
 }
 
 fn clear_outstanding(subscription: &Arc<SubscriptionInner>, kind: SubscribeKind) {
@@ -1419,6 +1422,14 @@ fn remove_subscription(inner: &Arc<ClientInner>, id: u64) -> Option<Arc<Subscrip
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_second_refresh_delay_is_before_expiry() {
+        assert_eq!(refresh_delay(1), Duration::from_millis(500));
+        assert_eq!(refresh_delay(2), Duration::from_secs(1));
+        assert_eq!(refresh_delay(60), Duration::from_secs(30));
+        assert_eq!(refresh_delay(61), Duration::from_secs(31));
+    }
 
     #[test]
     fn retry_delays_match_upstream_deactivated_and_probation_rules() {
