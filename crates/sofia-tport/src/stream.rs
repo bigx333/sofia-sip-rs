@@ -194,6 +194,7 @@ async fn stream_read_loop(
     let mut whitespace_at_boundary = 0_usize;
     let mut at_message_boundary = true;
     let mut fatal_error = false;
+    let mut clean_eof = false;
 
     loop {
         match tokio::io::AsyncReadExt::read(&mut reader, &mut buffer).await {
@@ -203,6 +204,7 @@ async fn stream_read_loop(
                     remote = %context.remote_addr,
                     "stream connection reached end of stream"
                 );
+                clean_eof = true;
                 break;
             }
             Ok(read) => {
@@ -282,13 +284,20 @@ async fn stream_read_loop(
         }
     }
 
+    // A peer that half-closes to terminate a close-delimited message can
+    // still receive on its own read side. When end-of-stream completed such
+    // a message, the connection stays pooled and writable so a reply can
+    // travel the same connection; otherwise end-of-stream evicts it.
+    let mut completed_at_eof = false;
     if !fatal_error {
         match parser.finish() {
             Ok(messages) => {
+                completed_at_eof = !messages.is_empty();
                 let _ = emit_messages(messages, &context).await;
             }
             Err(batch_error) => {
                 let (messages, error) = batch_error.into_parts();
+                completed_at_eof = !messages.is_empty();
                 let _ = emit_messages(messages, &context).await;
                 if !matches!(error, sofia_msg::MsgError::IncompleteMessage) {
                     context.stats.record_recv_error();
@@ -303,12 +312,14 @@ async fn stream_read_loop(
         }
     }
 
-    remove_stream_connection(
-        &context.connections,
-        context.remote_addr,
-        context.connection_id,
-    )
-    .await;
+    if !(clean_eof && completed_at_eof) {
+        remove_stream_connection(
+            &context.connections,
+            context.remote_addr,
+            context.connection_id,
+        )
+        .await;
+    }
 }
 
 pub(crate) async fn remove_stream_connection(

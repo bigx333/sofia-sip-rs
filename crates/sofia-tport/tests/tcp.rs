@@ -291,6 +291,21 @@ async fn tcp_close_delimited_message_completes_at_eof() {
     );
     assert!(message.message.body.is_empty());
 
+    // A half-close terminates the peer's write side only: the connection
+    // must stay pooled and writable so the reply travels the same connection
+    // rather than dialing the peer's ephemeral port.
+    server
+        .send_to(message.remote_addr, sip_ok("tcp-close-1"))
+        .await
+        .expect("reply on half-closed connection failed");
+    let mut reply = vec![0_u8; 1024];
+    let read = timeout(TEST_TIMEOUT, raw.read(&mut reply))
+        .await
+        .expect("no reply on half-closed connection")
+        .unwrap();
+    assert!(read > 0, "half-closed connection closed before the reply");
+    assert!(reply[..read].starts_with(b"SIP/2.0 200 OK"));
+
     server.shutdown().await;
 }
 
