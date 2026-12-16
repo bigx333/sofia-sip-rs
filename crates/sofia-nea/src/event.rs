@@ -4,8 +4,8 @@
 //! or private views. The Rust port keeps that distinction explicit with
 //! [`PayloadAudience`]: authorized watchers use `Authorized` views, while
 //! pending or politely blocked watchers can receive a separate `Pending`
-//! view. If no pending view exists, the authorized view is used as upstream
-//! does when no fake content has been configured.
+//! view. When only one audience has a view for a negotiated format, the
+//! available view is used as upstream does for incomplete fake/view chains.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -768,15 +768,13 @@ fn select_view_in<'a>(
     if let Some(view) = state.views.get(&requested) {
         return Some(view);
     }
-    if audience == PayloadAudience::Pending {
-        if let Some(view) = state
-            .views
-            .get(&ViewKey::new(content_type, PayloadAudience::Authorized))
-        {
-            return Some(view);
-        }
-    }
-    None
+    let fallback_audience = match audience {
+        PayloadAudience::Pending => PayloadAudience::Authorized,
+        PayloadAudience::Authorized => PayloadAudience::Pending,
+    };
+    state
+        .views
+        .get(&ViewKey::new(content_type, fallback_audience))
 }
 
 /// Returns whether a concrete media type matches an Accept media range.
@@ -908,6 +906,24 @@ mod tests {
         event.prune_reliable(&[]);
         let state = event.locked_state();
         assert!(state.views.values().all(|view| view.revisions.is_empty()));
+    }
+
+    #[test]
+    fn pending_only_view_is_available_to_authorized_watchers() {
+        let event =
+            NeaEvent::create(EventPackage::fast_test("presence", "application/pidf+xml")).unwrap();
+        event
+            .update(EventUpdate::pending_payload(
+                "application/x-test+xml",
+                "pending-only",
+            ))
+            .unwrap();
+        assert_eq!(
+            event
+                .payload(Some("application/x-test+xml"), PayloadAudience::Authorized)
+                .as_deref(),
+            Some(b"pending-only".as_slice())
+        );
     }
 
     #[test]
