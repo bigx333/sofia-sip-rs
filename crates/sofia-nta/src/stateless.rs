@@ -467,7 +467,7 @@ mod tests {
     }
 
     fn request_without_rport(maddr: &str) -> SipMessage {
-        SipMessage::parse(&format!(
+        SipMessage::parse(format!(
             "OPTIONS sip:example.com SIP/2.0\r\n\
              Via: SIP/2.0/UDP 192.0.2.1:5060;branch=z9hG4bKabc;maddr={maddr}\r\n\
              Max-Forwards: 70\r\n\
