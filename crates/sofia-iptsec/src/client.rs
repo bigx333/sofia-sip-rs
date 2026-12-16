@@ -95,6 +95,10 @@ struct ClientEntry {
     /// carried server challenges. Proxy entries are cumulative, so this flag
     /// is meaningful only for `AuthTarget::Server`.
     in_latest_server_response: bool,
+    /// Whether the challenge uses a Digest algorithm/qop this client cannot
+    /// answer. Retaining the entry prevents partial retries when the realm is
+    /// required rather than merely one server-side alternative.
+    unsupported: bool,
 }
 
 impl ClientEntry {
@@ -204,6 +208,7 @@ impl AuthClient {
             entry.target == target
                 && (target != AuthTarget::Server || entry.in_latest_server_response)
                 && entry.realm == realm
+                && !entry.unsupported
                 && self.credentials_for(&entry.scheme, &entry.realm).is_some()
         })
     }
@@ -266,6 +271,7 @@ impl AuthClient {
             if target == AuthTarget::Server {
                 entry.in_latest_server_response = true;
             }
+            entry.unsupported = false;
             entry.digest = digest;
             Ok(stale || old_nonce_missing)
         } else {
@@ -277,6 +283,7 @@ impl AuthClient {
                 cnonce: None,
                 nonce_count: 0,
                 in_latest_server_response: target == AuthTarget::Server,
+                unsupported: false,
             });
             Ok(true)
         }
@@ -313,6 +320,40 @@ impl AuthClient {
         1
     }
 
+    fn add_unsupported_challenge(&mut self, challenge: &MsgAuth, proxy: bool) {
+        if !challenge.scheme.eq_ignore_ascii_case(b"Digest") {
+            return;
+        }
+        let Some(realm) = param_value(&challenge.params, "realm") else {
+            return;
+        };
+        let target = AuthTarget::from_proxy(proxy);
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.has_same_identity(target, "Digest", &realm))
+        {
+            entry.digest = None;
+            entry.cnonce = None;
+            entry.nonce_count = 0;
+            entry.unsupported = true;
+            if target == AuthTarget::Server {
+                entry.in_latest_server_response = true;
+            }
+        } else {
+            self.entries.push(ClientEntry {
+                target,
+                scheme: "Digest".to_owned(),
+                realm,
+                digest: None,
+                cnonce: None,
+                nonce_count: 0,
+                in_latest_server_response: target == AuthTarget::Server,
+                unsupported: true,
+            });
+        }
+    }
+
     fn add_challenge_or_skip_unsupported(
         &mut self,
         challenge: &MsgAuth,
@@ -320,7 +361,10 @@ impl AuthClient {
     ) -> Result<bool> {
         match self.add_challenge(challenge, proxy) {
             Ok(updated) => Ok(updated),
-            Err(IptsecError::UnsupportedAlgorithm(_) | IptsecError::UnsupportedQop(_)) => Ok(false),
+            Err(IptsecError::UnsupportedAlgorithm(_) | IptsecError::UnsupportedQop(_)) => {
+                self.add_unsupported_challenge(challenge, proxy);
+                Ok(false)
+            }
             Err(error) => Err(error),
         }
     }
@@ -453,6 +497,9 @@ impl AuthClient {
                 (entry.target, entry.scheme.clone(), entry.realm.clone())
             };
             if target == AuthTarget::Server && !self.entries[index].in_latest_server_response {
+                continue;
+            }
+            if self.entries[index].unsupported {
                 continue;
             }
             let Some(credentials) = self.credentials_for(&scheme, &realm).cloned() else {
