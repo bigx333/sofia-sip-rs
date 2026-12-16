@@ -1267,14 +1267,7 @@ async fn monitor_subscribe_response(
                 .state
                 .lock()
                 .expect("subscription mutex poisoned");
-            if kind == SubscribeKind::Unsubscribe || expires == Some(0) {
-                state.refresh_at = None;
-                state.expires_at = None;
-            } else if !state.notify_received {
-                if let Some(expires) = expires {
-                    install_expiration(&mut state, expires);
-                }
-            }
+            apply_successful_subscribe_response(&mut state, kind, expires);
         } else if status == 423 && inner.config.auto_retry_min_expires {
             if let Some(min_expires) = response_min_expires(&response) {
                 let mut state = subscription
@@ -1312,6 +1305,25 @@ fn install_expiration(state: &mut ClientSubscriptionState, expires: u32) {
     }
     state.expires_at = Some(now + Duration::from_secs(u64::from(expires)));
     state.refresh_at = Some(now + refresh_delay(expires));
+}
+
+fn apply_successful_subscribe_response(
+    state: &mut ClientSubscriptionState,
+    kind: SubscribeKind,
+    expires: Option<u32>,
+) {
+    if kind == SubscribeKind::Unsubscribe || expires == Some(0) {
+        state.refresh_at = None;
+        state.expires_at = None;
+    } else if state.dialog_active && state.substate != SubState::Terminated {
+        // A successful response is proof that this SUBSCRIBE transaction was
+        // renewed, even when an earlier NOTIFY already arrived on the dialog.
+        // NOTIFYs received after the response can still replace this with a
+        // fresher remaining lifetime.
+        if let Some(expires) = expires {
+            install_expiration(state, expires);
+        }
+    }
 }
 
 fn clear_outstanding(subscription: &Arc<SubscriptionInner>, kind: SubscribeKind) {
@@ -1478,6 +1490,40 @@ mod tests {
         assert_eq!(refresh_delay(2), Duration::from_secs(1));
         assert_eq!(refresh_delay(60), Duration::from_secs(30));
         assert_eq!(refresh_delay(61), Duration::from_secs(31));
+    }
+
+    fn client_state(substate: SubState, dialog_active: bool) -> ClientSubscriptionState {
+        ClientSubscriptionState {
+            substate,
+            refresh_at: None,
+            expires_at: None,
+            desired_expires: 0,
+            notify_received: true,
+            dialog_active,
+            outstanding: None,
+            closed: false,
+            reason: None,
+            retry_after: None,
+        }
+    }
+
+    #[test]
+    fn refresh_response_extends_expiry_even_after_a_notify() {
+        let mut state = client_state(SubState::Active, true);
+        let before = Instant::now();
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Refresh, Some(2));
+        assert!(state
+            .expires_at
+            .is_some_and(|deadline| deadline >= before + Duration::from_secs(2)));
+        assert!(state.refresh_at.is_some());
+    }
+
+    #[test]
+    fn late_success_response_does_not_resurrect_a_terminated_dialog() {
+        let mut state = client_state(SubState::Embryonic, false);
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Initial, Some(2));
+        assert_eq!(state.expires_at, None);
+        assert_eq!(state.refresh_at, None);
     }
 
     #[test]
