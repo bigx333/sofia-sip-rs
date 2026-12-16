@@ -651,8 +651,7 @@ mod tests {
         );
 
         let route_message = SipMessage::parse_strict(
-            b"OPTIONS sip:target.example.com SIP/2.0\r\nRoute: <sip:route.example.com;lr>\r\n\r\n"
-                .to_vec(),
+            b"OPTIONS sip:target.example.com SIP/2.0\r\nRoute: <sip:route.example.com;lr>\r\n\r\n",
         )
         .unwrap();
         assert_eq!(
