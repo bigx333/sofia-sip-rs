@@ -1253,7 +1253,7 @@ async fn process_request(
 
     if let Err(status) = validate_incoming_request(&request) {
         if method != Some(SipMethod::Ack) {
-            send_stateless_status(&core, &request, transport, status).await;
+            send_stateless_status(&core, &request, transport, status);
         }
         return;
     }
@@ -1326,7 +1326,7 @@ async fn process_request(
                 warn!(%error, "sending 482 to merged request failed");
             }
         } else {
-            send_stateless_status(&core, &request, transport, 482).await;
+            send_stateless_status(&core, &request, transport, 482);
         }
         return;
     }
@@ -1410,7 +1410,7 @@ async fn process_request(
 
 async fn process_cancel(core: Arc<AgentCore>, request: SipMessage, transport: MessageTransport) {
     let Some(transaction) = core.incoming.find_ack_or_cancel_match(&request) else {
-        send_stateless_status(&core, &request, transport, 481).await;
+        send_stateless_status(&core, &request, transport, 481);
         return;
     };
 
@@ -1418,7 +1418,7 @@ async fn process_cancel(core: Arc<AgentCore>, request: SipMessage, transport: Me
     if transaction.method == SipMethod::Invite && (200..300).contains(&final_status) {
         // Once a 2xx has been sent the INVITE transaction no longer exists
         // for CANCEL purposes; RFC 3261 requires 481 for the CANCEL.
-        send_stateless_status(&core, &request, transport, 481).await;
+        send_stateless_status(&core, &request, transport, 481);
         return;
     }
 
@@ -1490,24 +1490,28 @@ fn validate_incoming_request(request: &SipMessage) -> std::result::Result<(), u1
     Ok(())
 }
 
-async fn send_stateless_status(
+fn send_stateless_status(
     core: &Arc<AgentCore>,
     request: &SipMessage,
     transport: MessageTransport,
     status: u16,
 ) {
-    let Ok(response) = build_response(
-        request,
-        status,
-        None,
-        core.config.user_agent.as_deref(),
-        None,
-    ) else {
-        return;
-    };
-    if let Err(error) = send_built_response(core, request, transport, response).await {
-        warn!(%error, status, "stateless error response failed");
-    }
+    let core = Arc::clone(core);
+    let request = request.clone();
+    tokio::spawn(async move {
+        let Ok(response) = build_response(
+            &request,
+            status,
+            None,
+            core.config.user_agent.as_deref(),
+            None,
+        ) else {
+            return;
+        };
+        if let Err(error) = send_built_response(&core, &request, transport, response).await {
+            warn!(%error, status, "stateless error response failed");
+        }
+    });
 }
 
 async fn send_built_response(
