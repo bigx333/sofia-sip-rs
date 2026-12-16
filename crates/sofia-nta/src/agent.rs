@@ -13,7 +13,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, Mutex as TokioMutex};
+use tokio::sync::{mpsc, Mutex as TokioMutex, Semaphore};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
@@ -96,6 +96,8 @@ pub enum NtaEvent {
     },
 }
 
+const MAX_PENDING_STATELESS_STATUS_RESPONSES: usize = 32;
+
 pub(crate) struct AgentCore {
     pub(crate) config: crate::config::NtaConfig,
     pub(crate) tports: TportManager,
@@ -104,6 +106,7 @@ pub(crate) struct AgentCore {
     pub(crate) incoming: IncomingTable,
     pub(crate) outgoing: OutgoingTable,
     event_tx: mpsc::Sender<NtaEvent>,
+    stateless_status_permits: Arc<Semaphore>,
     closed: AtomicBool,
 }
 
@@ -230,6 +233,9 @@ impl NtaAgent {
             incoming: IncomingTable::default(),
             outgoing: OutgoingTable::default(),
             event_tx,
+            stateless_status_permits: Arc::new(Semaphore::new(
+                MAX_PENDING_STATELESS_STATUS_RESPONSES,
+            )),
             closed: AtomicBool::new(false),
             config,
         });
@@ -1494,9 +1500,17 @@ fn send_stateless_status(
     transport: MessageTransport,
     status: u16,
 ) {
+    let Ok(permit) = Arc::clone(&core.stateless_status_permits).try_acquire_owned() else {
+        debug!(
+            status,
+            "dropping stateless error response: too many pending"
+        );
+        return;
+    };
     let core = Arc::clone(core);
     let request = request.clone();
     tokio::spawn(async move {
+        let _permit = permit;
         let Ok(response) = build_response(
             &request,
             status,

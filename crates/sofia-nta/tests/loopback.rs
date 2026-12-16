@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -1169,6 +1171,67 @@ async fn peer_controlled_maddr_dns_does_not_stall_dispatch() {
     assert_eq!(
         incoming.request().cseq().unwrap().method,
         SipMethod::Options
+    );
+
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_error_response_dns_lookups_are_bounded() {
+    let blackhole_socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let blackhole_addr = blackhole_socket.local_addr().unwrap();
+    let query_count = Arc::new(AtomicUsize::new(0));
+    let counted_queries = Arc::clone(&query_count);
+    tokio::spawn(async move {
+        let mut buffer = vec![0_u8; 4096];
+        while blackhole_socket.recv_from(&mut buffer).await.is_ok() {
+            counted_queries.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let dns_config = SresConfig::builder()
+        .nameserver(blackhole_addr)
+        .timeout(Duration::from_secs(10))
+        .attempts(1)
+        .inet6(false)
+        .build();
+    let resolver = SresResolver::new(dns_config).unwrap();
+    let server = NtaAgent::with_resolver(test_config(), resolver);
+    let server_handle = server
+        .bind_tport(&TpName::new(TransportProtocol::Udp, "127.0.0.1", Some(0)))
+        .await
+        .unwrap();
+    let server_addr = server_handle.local_addr();
+    let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+
+    for index in 0..80 {
+        let cancel = format!(
+            "CANCEL sip:bob@{server_addr} SIP/2.0\r\n\
+             Via: SIP/2.0/UDP 192.0.2.1:5060;branch=z9hG4bKcancel{index};maddr=stall-{index}.example.test\r\n\
+             Max-Forwards: 70\r\n\
+             From: <sip:alice@example.com>;tag=from{index}\r\n\
+             To: <sip:bob@example.com>\r\n\
+             Call-ID: bounded-dns-{index}\r\n\
+             CSeq: 1 CANCEL\r\n\
+             Content-Length: 0\r\n\r\n"
+        );
+        sender
+            .send_to(cancel.as_bytes(), server_addr)
+            .await
+            .unwrap();
+    }
+
+    timeout(TokioDuration::from_secs(1), async {
+        while query_count.load(Ordering::SeqCst) < 32 {
+            tokio::time::sleep(TokioDuration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("bounded automatic responses never started their DNS lookups");
+    tokio::time::sleep(TokioDuration::from_millis(100)).await;
+    assert_eq!(
+        query_count.load(Ordering::SeqCst),
+        32,
+        "pending automatic error responses must be bounded even when each one waits on DNS"
     );
 
     server.shutdown().await;
