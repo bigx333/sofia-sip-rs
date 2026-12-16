@@ -481,6 +481,9 @@ async fn connection_loop(
         state.config.max_body_size,
     );
     loop {
+        if state.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         match read_one_request(stream, &mut parser, &state, &mut shutdown_rx).await {
             Ok(Incoming::Message(wire)) => {
                 let (encoded, close) =

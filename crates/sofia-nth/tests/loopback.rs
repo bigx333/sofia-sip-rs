@@ -579,6 +579,67 @@ async fn graceful_shutdown_waits_for_running_handler() {
     assert!(server.is_closed());
 }
 
+#[tokio::test]
+async fn shutdown_does_not_start_pipelined_requests_after_current_handler() {
+    let server = NthServer::bind(loopback_config()).await.unwrap();
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let handler_count = Arc::new(AtomicUsize::new(0));
+    let handler_started = started.clone();
+    let handler_release = release.clone();
+    let counting = handler_count.clone();
+    server
+        .route("/hold", move |_request: NthRequest| {
+            let started = handler_started.clone();
+            let release = handler_release.clone();
+            let counting = counting.clone();
+            async move {
+                counting.fetch_add(1, Ordering::SeqCst);
+                started.notify_one();
+                release.notified().await;
+                text_response(200, "held")
+            }
+        })
+        .unwrap();
+
+    let mut stream = TcpStream::connect(server.local_addr()).await.unwrap();
+    stream
+        .write_all(
+            b"GET /hold HTTP/1.1\r\nHost: localhost\r\n\r\n\
+              GET /hold HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    stream.flush().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .unwrap();
+
+    let shutting_down = tokio::spawn({
+        let server = server.clone();
+        async move { server.shutdown().await }
+    });
+    while !server.is_closed() {
+        tokio::task::yield_now().await;
+    }
+    release.notify_waiters();
+
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    shutting_down.await.unwrap();
+
+    let response_count = response
+        .windows(b"HTTP/1.1".len())
+        .filter(|window| *window == b"HTTP/1.1")
+        .count();
+    assert_eq!(response_count, 1);
+    assert_eq!(handler_count.load(Ordering::SeqCst), 1);
+    assert!(response.ends_with(b"held"));
+}
+
 async fn raw_exchange(address: SocketAddr, request: &[u8]) -> Vec<u8> {
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream.write_all(request).await.unwrap();
