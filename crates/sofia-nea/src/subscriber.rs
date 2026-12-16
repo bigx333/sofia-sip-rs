@@ -862,7 +862,9 @@ async fn process_notify(
             .map_err(NeaError::from);
     }
 
-    let parsed_state = if let Some(wire) = typed_subscription_state(&request) {
+    let typed_state = typed_subscription_state(&request);
+    let expiration_is_authoritative = typed_state.is_some() || request.expires().is_some();
+    let parsed_state = if let Some(wire) = typed_state {
         match SubscriptionState::from_sip(&wire) {
             Ok(state) => state,
             Err(_) => {
@@ -957,8 +959,7 @@ async fn process_notify(
             SubState::Pending | SubState::Active | SubState::Extended => {
                 state.substate = parsed_state.state;
                 if let Some(expires) = parsed_state.expires {
-                    state.expires_from_notify = true;
-                    install_expiration(&mut state, expires);
+                    install_notify_expiration(&mut state, expires, expiration_is_authoritative);
                 }
             }
             SubState::Embryonic => {
@@ -1311,6 +1312,23 @@ fn install_expiration(state: &mut ClientSubscriptionState, expires: u32) {
     state.refresh_at = Some(now + refresh_delay(expires));
 }
 
+fn install_notify_expiration(
+    state: &mut ClientSubscriptionState,
+    expires: u32,
+    authoritative: bool,
+) {
+    if authoritative {
+        state.expires_from_notify = true;
+        install_expiration(state, expires);
+    } else if state.expires_at.is_none() {
+        // RFC 3265 compatibility synthesizes a one-hour expiration when the
+        // NOTIFY carries no expiration at all. Use that only as a fallback:
+        // unlike a real expires parameter, it must not overwrite the lifetime
+        // negotiated by the SUBSCRIBE transaction.
+        install_expiration(state, expires);
+    }
+}
+
 fn apply_successful_subscribe_response(
     state: &mut ClientSubscriptionState,
     kind: SubscribeKind,
@@ -1552,6 +1570,38 @@ mod tests {
         assert!(state
             .expires_at
             .is_some_and(|deadline| deadline >= before + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn compatibility_default_expiration_does_not_replace_response_deadline() {
+        let mut state = client_state(SubState::Active, true);
+        let response_deadline = Instant::now() + Duration::from_secs(2);
+        state.expires_at = Some(response_deadline);
+        install_notify_expiration(&mut state, 3600, false);
+        assert_eq!(state.expires_at, Some(response_deadline));
+        assert!(!state.expires_from_notify);
+    }
+
+    #[test]
+    fn response_can_replace_compatibility_default_expiration() {
+        let mut state = client_state(SubState::Active, true);
+        install_notify_expiration(&mut state, 3600, false);
+        assert!(state.expires_at.is_some());
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Initial, Some(2));
+        assert!(state
+            .expires_at
+            .is_some_and(|deadline| deadline < Instant::now() + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn explicit_notify_expiration_is_authoritative() {
+        let mut state = client_state(SubState::Active, true);
+        install_notify_expiration(&mut state, 2, true);
+        assert!(state.expires_from_notify);
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Initial, Some(4));
+        assert!(state
+            .expires_at
+            .is_some_and(|deadline| deadline < Instant::now() + Duration::from_secs(3)));
     }
 
     #[test]
