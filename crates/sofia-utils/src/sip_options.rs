@@ -278,9 +278,12 @@ pub fn build_request(request: &OptionsRequest) -> Result<SipMessage, SipOptionsE
     ensure_sip_url(&target_url, "target URI")?;
 
     let mut message = SipMessage::request_str(request.method.clone(), &request.target)?;
-    let from = Addr::parse(request.from.as_bytes()).map_err(|error| {
+    let mut from = Addr::parse(request.from.as_bytes()).map_err(|error| {
         SipOptionsError::InvalidInput(format!("invalid From address `{}`: {error}", request.from))
     })?;
+    // As in upstream, a password in SIPADDRESS/--from is credential input,
+    // not material to expose on the wire in the From header.
+    from.url.password = None;
     message.set_typed_header("From", SipHeaderValue::From(from));
 
     let contact = NameAddr::parse(request.bind.as_bytes()).map_err(|error| {
@@ -521,6 +524,16 @@ mod tests {
         assert!(message.header("Accept").is_some());
         assert!(message.header("X-Probe").is_some());
         assert_eq!(message.body.as_ref(), b"probe");
+    }
+
+    #[test]
+    fn from_password_is_not_emitted_on_the_wire() {
+        let mut request = test_request();
+        request.from = "sip:alice:secret@example.com".to_owned();
+        let message = build_request(&request).unwrap();
+        let encoded = String::from_utf8(message.header("From").unwrap().encode()).unwrap();
+        assert!(!encoded.contains("secret"), "{encoded}");
+        assert!(encoded.contains("sip:alice@example.com"), "{encoded}");
     }
 
     #[test]
