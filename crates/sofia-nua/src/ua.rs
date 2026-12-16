@@ -262,10 +262,14 @@ impl Nua {
                 .ok()
                 .and_then(|url| url.user)
                 .unwrap_or_else(|| "nua".to_owned());
+            let host = match first_addr.ip() {
+                std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+                std::net::IpAddr::V4(ip) => ip.to_string(),
+            };
             config.contact_uri = Some(format!(
                 "sip:{}@{}:{};transport={}",
                 user,
-                first_addr.ip(),
+                host,
                 first_addr.port(),
                 protocol.as_str()
             ));
