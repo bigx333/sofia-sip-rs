@@ -13,3 +13,13 @@ sofia-nta = { workspace = true }
 sofia-sip = { workspace = true }
 sofia-su = { workspace = true }
 sofia-url = { workspace = true }
+
+bytes = { workspace = true }
+rand = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+sofia-tport = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
