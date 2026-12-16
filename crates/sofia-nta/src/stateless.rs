@@ -238,6 +238,13 @@ pub(crate) async fn resolve_response_destination(
     }
 
     let via = request.vias().first().copied()?;
+    let port = via_port(via, transport.protocol);
+    if let Some(maddr) = resolve_trusted_maddr(resolver, via, transport.protocol).await {
+        // RFC 3581 applies rport only when there is no maddr. Multicast
+        // responses use the Via port (or the transport default), not the
+        // unicast source port that rport describes.
+        return Some((maddr, port));
+    }
     if honor_rport && via.rport.is_some() {
         return Some((
             transport.remote_addr.ip().to_string(),
@@ -245,12 +252,7 @@ pub(crate) async fn resolve_response_destination(
         ));
     }
 
-    let port = via_port(via, transport.protocol);
-    let host = if let Some(maddr) = resolve_trusted_maddr(resolver, via, transport.protocol).await {
-        maddr
-    } else {
-        canonical_host_text(via.received.as_deref().unwrap_or(&via.host))
-    };
+    let host = canonical_host_text(via.received.as_deref().unwrap_or(&via.host));
     Some((host, port))
 }
 
@@ -276,6 +278,10 @@ pub fn response_destination(
     }
 
     let via = request.vias().first().copied()?;
+    let port = via_port(via, transport.protocol);
+    if let Some(maddr) = trusted_maddr(via) {
+        return Some((canonical_host_text(maddr), port));
+    }
     if honor_rport && via.rport.is_some() {
         return Some((
             transport.remote_addr.ip().to_string(),
@@ -283,11 +289,7 @@ pub fn response_destination(
         ));
     }
 
-    let host_bytes = trusted_maddr(via)
-        .or(via.received.as_deref())
-        .unwrap_or(&via.host);
-    let host = canonical_host_text(host_bytes);
-    let port = via_port(via, transport.protocol);
+    let host = canonical_host_text(via.received.as_deref().unwrap_or(&via.host));
     Some((host, port))
 }
 
@@ -464,18 +466,18 @@ pub(crate) async fn resolve_stripped_response_destination(
     honor_rport: bool,
 ) -> Option<(String, u16)> {
     let via = response.vias().first().copied()?;
+    let via_port = via_port(via, protocol);
+    if let Some(maddr) = resolve_trusted_maddr(resolver, via, protocol).await {
+        return Some((maddr, via_port));
+    }
     let rport = honor_rport.then(|| {
         via.rport
             .as_deref()
             .and_then(|port| std::str::from_utf8(port).ok())
             .and_then(|port| port.parse::<u16>().ok())
     });
-    let port = rport.flatten().unwrap_or_else(|| via_port(via, protocol));
-    let host = if let Some(maddr) = resolve_trusted_maddr(resolver, via, protocol).await {
-        maddr
-    } else {
-        canonical_host_text(via.received.as_deref().unwrap_or(&via.host))
-    };
+    let port = rport.flatten().unwrap_or(via_port);
+    let host = canonical_host_text(via.received.as_deref().unwrap_or(&via.host));
     Some((host, port))
 }
 
@@ -485,17 +487,18 @@ pub(crate) fn stripped_response_destination_with_rport(
     honor_rport: bool,
 ) -> Option<(String, u16)> {
     let via = response.vias().first().copied()?;
-    let host_bytes = trusted_maddr(via)
-        .or(via.received.as_deref())
-        .unwrap_or(&via.host);
-    let host = canonical_host_text(host_bytes);
+    let via_port = via_port(via, protocol);
+    if let Some(maddr) = trusted_maddr(via) {
+        return Some((canonical_host_text(maddr), via_port));
+    }
+    let host = canonical_host_text(via.received.as_deref().unwrap_or(&via.host));
     let rport = honor_rport.then(|| {
         via.rport
             .as_deref()
             .and_then(|port| std::str::from_utf8(port).ok())
             .and_then(|port| port.parse::<u16>().ok())
     });
-    let port = rport.flatten().unwrap_or_else(|| via_port(via, protocol));
+    let port = rport.flatten().unwrap_or(via_port);
     Some((host, port))
 }
 
@@ -633,6 +636,53 @@ mod tests {
         assert_eq!(
             resolve_response_destination(&resolver, &message, &udp_transport(), false).await,
             Some(("192.0.2.1".to_owned(), 5060))
+        );
+    }
+
+    #[test]
+    fn multicast_maddr_takes_precedence_over_rport() {
+        let message = SipMessage::parse(
+            "OPTIONS sip:example.com SIP/2.0\r\n\
+             Via: SIP/2.0/UDP 192.0.2.1:5060;branch=z9hG4bKabc;maddr=224.0.1.75;rport=4444\r\n\
+             Max-Forwards: 70\r\n\
+             From: <sip:a@example.com>;tag=1\r\n\
+             To: <sip:b@example.com>\r\n\
+             Call-ID: c\r\n\
+             CSeq: 9 OPTIONS\r\n\
+             Content-Length: 0\r\n\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            response_destination(&message, &udp_transport(), true),
+            Some(("224.0.1.75".to_owned(), 5060))
+        );
+    }
+
+    #[tokio::test]
+    async fn stripped_named_multicast_uses_via_port_not_rport() {
+        let response = SipMessage::parse(
+            "SIP/2.0 200 OK\r\n\
+             Via: SIP/2.0/UDP proxy.example:5070;branch=z9hG4bKproxy;maddr=mcast.example.test;rport=4444\r\n\
+             From: <sip:a@example.com>;tag=1\r\n\
+             To: <sip:b@example.com>;tag=2\r\n\
+             Call-ID: c\r\n\
+             CSeq: 9 OPTIONS\r\n\
+             Content-Length: 0\r\n\r\n",
+        )
+        .unwrap();
+        let resolver = resolver_with_host(
+            IpAddr::V4(Ipv4Addr::new(224, 0, 1, 75)),
+            "mcast.example.test",
+        );
+        assert_eq!(
+            resolve_stripped_response_destination(
+                &resolver,
+                &response,
+                TransportProtocol::Udp,
+                true,
+            )
+            .await,
+            Some(("224.0.1.75".to_owned(), 5070))
         );
     }
 
