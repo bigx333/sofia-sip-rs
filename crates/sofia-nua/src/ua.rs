@@ -296,6 +296,7 @@ impl Nua {
             shutdown_pending: 0,
             shutdown_waiters: Vec::new(),
             exiting: false,
+            reap_candidates: std::collections::HashSet::new(),
         };
         let task = tokio::spawn(actor.run());
         let nua = Self {
@@ -366,6 +367,11 @@ pub(crate) struct Actor {
     pub shutdown_pending: usize,
     pub shutdown_waiters: Vec<oneshot::Sender<Result<()>>>,
     pub exiting: bool,
+    /// Handles whose last activity ended and which should be reaped when
+    /// they hold no live protocol state. Candidates are only ever added when
+    /// state is removed, so a freshly created handle the application has not
+    /// used yet is never reaped out from under it.
+    pub reap_candidates: std::collections::HashSet<u64>,
 }
 
 impl Actor {
@@ -388,6 +394,7 @@ impl Actor {
                     self.process_nta_event(event).await;
                 }
             }
+            self.sweep_reap_candidates();
         }
         debug!("NUA actor stopped");
     }
@@ -398,6 +405,72 @@ impl Actor {
             .entry(id)
             .or_insert_with(|| HandleState::new(id, remote_uri.clone()));
         NuaHandle::new(id, remote_uri, self.commands.clone())
+    }
+
+    /// Drops handle state that no longer tracks anything. Handles are cheap
+    /// identifiers in the public API and any later command recreates this
+    /// state, so reaping is invisible to applications; what must not be
+    /// reaped is live protocol state (dialogs, registrations, subscriptions,
+    /// publications, transactions in flight, or requests awaiting an
+    /// application answer). Without this, every out-of-dialog OPTIONS or
+    /// MESSAGE and every completed call accumulated forever.
+    /// Marks a handle as having just finished some activity; the run loop
+    /// reaps it if nothing alive remains.
+    pub(crate) fn mark_reap_candidate(&mut self, handle_id: u64) {
+        self.reap_candidates.insert(handle_id);
+    }
+
+    fn sweep_reap_candidates(&mut self) {
+        if self.reap_candidates.is_empty() {
+            return;
+        }
+        let candidates = std::mem::take(&mut self.reap_candidates);
+        let busy_incoming: std::collections::HashSet<u64> =
+            self.incoming.values().map(|record| record.handle_id).collect();
+        let busy_outgoing: std::collections::HashSet<u64> = self
+            .transactions
+            .values()
+            .map(|transaction| transaction.handle_id)
+            .collect();
+        for id in candidates {
+            if busy_incoming.contains(&id) || busy_outgoing.contains(&id) {
+                continue;
+            }
+            let Some(handle) = self.handles.get(&id) else {
+                continue;
+            };
+            let dialog_active = handle
+                .dialog
+                .as_ref()
+                .is_some_and(DialogState::has_active_usage);
+            let call_active = handle
+                .call
+                .as_ref()
+                .is_some_and(|call| call.state != crate::event::CallState::Terminated);
+            let subscription_active = handle
+                .subscription
+                .as_ref()
+                .is_some_and(|subscription| subscription.state != sofia_nea::SubState::Terminated);
+            let notifier_active = handle
+                .notifier
+                .as_ref()
+                .is_some_and(|notifier| notifier.state != sofia_nea::SubState::Terminated);
+            let retained = dialog_active
+                || call_active
+                || handle
+                    .registration
+                    .as_ref()
+                    .is_some_and(|registration| registration.active || registration.unregistering)
+                || subscription_active
+                || notifier_active
+                || handle.publication.is_some()
+                || handle.pending_authentication.is_some()
+                || !handle.pending_server.is_empty();
+            if !retained {
+                tracing::debug!(handle_id = id, "reaping idle handle state");
+                self.handles.remove(&id);
+            }
+        }
     }
 
     pub(crate) fn public_handle(&self, id: u64) -> NuaHandle {
@@ -489,9 +562,20 @@ impl Actor {
             }
             NuaCommand::Handle {
                 id,
+                remote_uri,
                 command,
                 respond,
             } => {
+                // Handles are lightweight capabilities: their state is
+                // reaped when nothing alive remains, so a command recreates
+                // it on demand. Operations that genuinely need live state
+                // (a pending incoming request, an established dialog) still
+                // fail cleanly because that state is gone.
+                if !self.shutdown_started {
+                    self.handles
+                        .entry(id)
+                        .or_insert_with(|| HandleState::new(id, remote_uri.clone()));
+                }
                 let result = self.process_handle_command(id, command).await;
                 let _ = respond.send(result);
             }

@@ -164,6 +164,7 @@ impl Actor {
         if let Some(handle) = self.handles.get_mut(&handle_id) {
             handle.pending_server.retain(|id| *id != transaction_id);
         }
+        self.mark_reap_candidate(handle_id);
     }
 
     fn schedule_session_timer(&mut self, handle_id: u64, timer: crate::session::SessionTimerState) {
@@ -352,6 +353,9 @@ impl Actor {
                 .expect("incoming handle exists");
             handle.dialog = Some(DialogState::new(leg, DialogUsage::Invite));
             handle.call = Some(call);
+            if let Some(call) = &mut handle.call {
+                call.peer_supports_update = crate::util::allows_update(&request);
+            }
             if let Some(sdp) = body_as_sdp(&request) {
                 if let Some(call) = &mut handle.call {
                     if let Err(error) = call.receive_remote_sdp(&sdp) {
@@ -757,6 +761,8 @@ impl Actor {
                 expires: requested_expires,
                 state: SubState::Active,
                 notify_count: 0,
+                notify_in_flight: false,
+                notify_queue: std::collections::VecDeque::new(),
                 generation: 0,
             });
         }
@@ -877,6 +883,8 @@ impl Actor {
                 expires: 120,
                 state: SubState::Active,
                 notify_count: 0,
+                notify_in_flight: false,
+                notify_queue: std::collections::VecDeque::new(),
                 generation: 0,
             });
         }
@@ -1277,6 +1285,9 @@ impl Actor {
             self.transactions.remove(&transaction_id);
         }
         let handle_id = pending.handle_id;
+        if final_response {
+            self.mark_reap_candidate(handle_id);
+        }
 
         if matches!(status, 401 | 407) {
             self.process_authentication_challenge(
@@ -1381,6 +1392,9 @@ impl Actor {
         };
         if let Some(event) = event {
             self.emit(event);
+        }
+        if final_response && matches!(pending.kind, PendingKind::Notify) {
+            self.drain_notify_queue(handle_id).await;
         }
         if final_response && pending.shutdown {
             self.shutdown_response_finished().await;
@@ -1551,6 +1565,9 @@ impl Actor {
                                 media_error = Some(format!("final SDP answer failed: {error}"));
                             }
                         }
+                    }
+                    if crate::util::allows_update(response) {
+                        call.peer_supports_update = true;
                     }
                     if let Some((interval, refresher)) = session_expires(response) {
                         // We sent the INVITE, so the wire role is relative to
@@ -1998,6 +2015,10 @@ impl Actor {
 
     pub(crate) async fn process_outgoing_terminated(&mut self, transaction_id: u64) {
         if let Some(pending) = self.transactions.remove(&transaction_id) {
+            self.mark_reap_candidate(pending.handle_id);
+            if matches!(pending.kind, PendingKind::Notify) {
+                self.drain_notify_queue(pending.handle_id).await;
+            }
             if matches!(pending.kind, PendingKind::Invite | PendingKind::Update) {
                 let was_established = self
                     .handles

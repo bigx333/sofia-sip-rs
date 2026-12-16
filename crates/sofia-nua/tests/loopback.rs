@@ -1353,6 +1353,72 @@ async fn session_timer_refreshes_established_call_with_update() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_timer_refresh_falls_back_to_reinvite_without_update_support() {
+    let mut callee_config = test_config("bob");
+    callee_config.auto_answer = true;
+    callee_config.session_timer_secs = 1;
+    callee_config.min_se = 1;
+    // The callee does not implement UPDATE, so its Allow header cannot
+    // advertise it. RFC 4028 Section 7.4 then requires session refreshes to
+    // use re-INVITE instead.
+    callee_config.allow.retain(|method| method != "UPDATE");
+    let mut caller_config = test_config("alice");
+    caller_config.session_timer_secs = 1;
+    caller_config.min_se = 1;
+    let (callee, callee_rx) = Nua::start(callee_config).await.unwrap();
+    let (caller, caller_rx) = Nua::start(caller_config).await.unwrap();
+    let callee_events = Events::start(callee_rx);
+    let caller_events = Events::start(caller_rx);
+
+    let call = caller.handle(target("bob", callee.local_addrs()[0]));
+    call.invite(
+        RequestOptions::default().with_header("Session-Expires: 1;refresher=uac"),
+    )
+    .await
+    .unwrap();
+    callee_events
+        .wait_for("incoming INVITE", |event| {
+            matches!(event, NuaEvent::IInvite(_))
+        })
+        .await;
+    caller_events
+        .wait_for("INVITE 200", |event| response_is(event, "invite", 200))
+        .await;
+    caller_events
+        .wait_for("caller ready", |event| is_state(event, CallState::Ready))
+        .await;
+    callee_events
+        .wait_for("callee ready", |event| is_state(event, CallState::Ready))
+        .await;
+
+    // The caller refreshes with a re-INVITE because the callee never
+    // advertised UPDATE. The re-INVITE carries a fresh SDP offer that the
+    // callee answers, so both sides observe the full re-INVITE exchange.
+    callee_events
+        .wait_for("refresh re-INVITE", |event| {
+            matches!(event, NuaEvent::IInvite(_))
+        })
+        .await;
+    caller_events
+        .wait_for("refresh re-INVITE 200", |event| {
+            response_is(event, "invite", 200)
+        })
+        .await;
+    assert!(
+        !callee_events
+            .buffered()
+            .iter()
+            .any(|event| matches!(event, NuaEvent::IUpdate(_))),
+        "refresh must not use UPDATE against a peer that never advertised it"
+    );
+
+    caller.shutdown().await.unwrap();
+    callee.shutdown().await.unwrap();
+    caller_events.close();
+    callee_events.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_timer_callee_refreshes_when_uas_negotiated() {
     let mut callee_config = test_config("bob");
     callee_config.auto_answer = true;

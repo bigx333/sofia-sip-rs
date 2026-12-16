@@ -60,6 +60,14 @@ pub struct NotifierState {
     pub notify_count: u32,
     /// Generation invalidating older expiration timers.
     pub generation: u64,
+    /// Whether a NOTIFY transaction is in flight. Notifications are
+    /// serialized per subscription because concurrent transmission can
+    /// reorder them on the wire; the subscriber then legitimately rejects
+    /// the overtaken request as a stale CSeq and the state update is lost.
+    pub notify_in_flight: bool,
+    /// Notifications waiting for the in-flight transaction to finish:
+    /// (state, content type, body, shutdown flag).
+    pub notify_queue: std::collections::VecDeque<(String, String, bytes::Bytes, bool)>,
 }
 
 /// Client-side RFC 3903 publication state.

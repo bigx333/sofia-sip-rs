@@ -18,6 +18,7 @@ pub(crate) enum NuaCommand {
     },
     Handle {
         id: u64,
+        remote_uri: String,
         command: HandleCommand,
         respond: CommandResult,
     },
@@ -131,6 +132,7 @@ impl NuaHandle {
         self.commands
             .send(NuaCommand::Handle {
                 id: self.id,
+                remote_uri: self.remote_uri.clone(),
                 command,
                 respond,
             })

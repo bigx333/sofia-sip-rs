@@ -136,6 +136,20 @@ pub(crate) fn apply_session_timer_response(
     Some((interval, stored))
 }
 
+/// Whether a message advertises UPDATE support in its Allow header.
+pub(crate) fn allows_update(message: &SipMessage) -> bool {
+    message.headers_named("Allow").any(|header| {
+        if let SipHeaderValue::Allow(tokens) = &header.value {
+            tokens
+                .items
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(b"update"))
+        } else {
+            false
+        }
+    })
+}
+
 /// Sets Content-Type and a body. Content-Length is normalized by the
 /// transaction/transport layer when the message is prepared for transmission.
 pub(crate) fn set_payload(

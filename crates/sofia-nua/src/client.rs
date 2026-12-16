@@ -762,6 +762,25 @@ impl Actor {
         body: Bytes,
         shutdown: bool,
     ) -> Result<()> {
+        {
+            let handle = self
+                .handles
+                .get_mut(&handle_id)
+                .ok_or(NuaError::HandleNotFound(handle_id))?;
+            if let Some(notifier) = handle.notifier.as_mut() {
+                if notifier.notify_in_flight {
+                    // RFC 6665 leaves notification pacing to local policy.
+                    // Concurrent client transactions transmit in arbitrary
+                    // order, so a second NOTIFY can overtake the first on the
+                    // wire and then be legitimately rejected as a stale CSeq;
+                    // queueing preserves both ordering and state.
+                    notifier
+                        .notify_queue
+                        .push_back((state, content_type, body, shutdown));
+                    return Ok(());
+                }
+            }
+        }
         let (mut message, event) = {
             let handle = self
                 .handles
@@ -798,9 +817,45 @@ impl Actor {
         };
         message.set_typed_header("Event", SipHeaderValue::Event(event_header(&event)));
         set_payload(&mut message, &content_type, body)?;
-        self.send_request_tracked(handle_id, message, PendingKind::Notify, shutdown)
-            .await?;
+        let result = self
+            .send_request_tracked(handle_id, message, PendingKind::Notify, shutdown)
+            .await;
+        if let Some(handle) = self.handles.get_mut(&handle_id) {
+            if let Some(notifier) = handle.notifier.as_mut() {
+                notifier.notify_in_flight = result.is_ok();
+            }
+        }
+        result?;
         Ok(())
+    }
+
+    /// Clears the in-flight marker of a finished NOTIFY transaction and
+    /// sends the oldest queued notification, if any.
+    pub(crate) async fn drain_notify_queue(&mut self, handle_id: u64) {
+        loop {
+            let next = {
+                let Some(handle) = self.handles.get_mut(&handle_id) else {
+                    return;
+                };
+                let Some(notifier) = handle.notifier.as_mut() else {
+                    return;
+                };
+                notifier.notify_in_flight = false;
+                notifier.notify_queue.pop_front()
+            };
+            let Some((state, content_type, body, shutdown)) = next else {
+                return;
+            };
+            match self
+                .send_notify(handle_id, state, content_type, body, shutdown)
+                .await
+            {
+                Ok(()) => return,
+                Err(error) => {
+                    tracing::debug!(%error, handle_id, "queued NOTIFY failed");
+                }
+            }
+        }
     }
 
     pub(crate) async fn command_refer(&mut self, handle_id: u64, refer_to: String) -> Result<()> {
@@ -1297,11 +1352,22 @@ impl Actor {
         if !local_refresher || self.shutdown_started {
             return;
         }
-        if let Err(error) = self
-            .command_update(handle_id, RequestOptions::default())
-            .await
-        {
-            tracing::warn!(%error, handle_id, "session refresh UPDATE failed");
+        // RFC 4028 Section 7.4: UPDATE is the recommended refresh only when
+        // the peer advertised it in Allow; otherwise the refresh must be a
+        // re-INVITE, which every INVITE dialog is required to support.
+        let peer_update = self
+            .handles
+            .get(&handle_id)
+            .and_then(|handle| handle.call.as_ref())
+            .is_some_and(|call| call.peer_supports_update);
+        let result = if peer_update {
+            self.command_update(handle_id, RequestOptions::default()).await
+        } else {
+            self.command_invite(handle_id, RequestOptions::default())
+                .await
+        };
+        if let Err(error) = result {
+            tracing::warn!(%error, handle_id, "session refresh failed");
             self.emit_error(handle_id, format!("session refresh failed: {error}"), false);
         }
     }

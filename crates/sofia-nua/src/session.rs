@@ -96,6 +96,10 @@ pub struct CallSession {
     pub session_timer: Option<SessionTimerState>,
     /// Automatic 422 retries used for the current offer.
     pub session_timer_retries: u8,
+    /// Whether the peer advertised UPDATE in an Allow header. RFC 4028
+    /// Section 7.4 recommends refreshing with UPDATE only when the peer
+    /// supports it; otherwise the refresh must be a re-INVITE.
+    pub peer_supports_update: bool,
     /// Whether the INVITE usage has been established with a successful
     /// initial transaction. Unlike `state`, which tracks individual
     /// transactions, this stays true across re-INVITE and UPDATE
@@ -134,6 +138,7 @@ impl CallSession {
             remote_offer_received: false,
             session_timer: None,
             session_timer_retries: 0,
+            peer_supports_update: false,
             established: false,
         })
     }
