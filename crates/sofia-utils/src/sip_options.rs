@@ -270,11 +270,17 @@ async fn first_udp_target_is_ipv4(resolver: &SresResolver, url: &Url) -> Option<
         .map(|target| target.address.is_ipv4())
 }
 
+fn routing_url_for_request(target: &Url, proxy: Option<&Url>, message: &SipMessage) -> Url {
+    proxy
+        .cloned()
+        .or_else(|| message.routes().first().map(|route| route.url.clone()))
+        .unwrap_or_else(|| target.clone())
+}
+
 async fn narrow_generated_udp_wildcards(
     names: &mut Vec<TpName>,
     resolver: &SresResolver,
-    target: &Url,
-    proxy: Option<&Url>,
+    routing_url: &Url,
 ) {
     let has_ipv4_udp = names
         .iter()
@@ -291,7 +297,7 @@ async fn narrow_generated_udp_wildcards(
     // routing URI once up front and keep the wildcard family of the first UDP
     // target. Stream listeners do not need this treatment: their outbound
     // connection is not constrained by the listener's address family.
-    let Some(prefer_ipv4) = first_udp_target_is_ipv4(resolver, proxy.unwrap_or(target)).await
+    let Some(prefer_ipv4) = first_udp_target_is_ipv4(resolver, routing_url).await
     else {
         return;
     };
@@ -477,13 +483,21 @@ async fn wait_for_final_response(
 
 /// Executes an OPTIONS transaction on an existing agent. The caller remains
 /// responsible for binding transports and shutting the agent down.
+async fn send_built_request(
+    agent: &NtaAgent,
+    message: SipMessage,
+    request: &OptionsRequest,
+) -> Result<SipOptionsOutput, SipOptionsError> {
+    let outgoing = agent.send_request(message).await?;
+    wait_for_final_response(&outgoing, request).await
+}
+
 pub async fn execute_with_agent(
     agent: &NtaAgent,
     request: &OptionsRequest,
 ) -> Result<SipOptionsOutput, SipOptionsError> {
     let message = build_request(request)?;
-    let outgoing = agent.send_request(message).await?;
-    wait_for_final_response(&outgoing, request).await
+    send_built_request(agent, message, request).await
 }
 
 /// Executes `sip-options` end to end, including agent construction, transport
@@ -508,9 +522,11 @@ pub async fn execute(request: &OptionsRequest) -> Result<SipOptionsOutput, SipOp
         validate_proxy_for_target(&target_url, proxy_url)?;
     }
 
+    let message = build_request(request)?;
+    let routing_url = routing_url_for_request(&target_url, proxy.as_ref(), &message);
     let resolver = SresResolver::system().map_err(NtaError::from)?;
     let mut bind_names = bind_transport_names(&request.bind)?;
-    narrow_generated_udp_wildcards(&mut bind_names, &resolver, &target_url, proxy.as_ref()).await;
+    narrow_generated_udp_wildcards(&mut bind_names, &resolver, &routing_url).await;
     let tls_required = tls_needed(&target_url, proxy.as_ref(), &bind_names);
     let mut config = NtaConfig {
         default_proxy: proxy,
@@ -543,7 +559,7 @@ pub async fn execute(request: &OptionsRequest) -> Result<SipOptionsOutput, SipOp
                 Err(error) => return Err(error.into()),
             }
         }
-        execute_with_agent(&agent, request).await
+        send_built_request(&agent, message, request).await
     }
     .await;
     agent.shutdown().await;
@@ -595,7 +611,7 @@ mod tests {
         ] {
             let mut names = bind_transport_names(DEFAULT_BIND).unwrap();
             let target = Url::parse(target).unwrap();
-            narrow_generated_udp_wildcards(&mut names, &resolver, &target, None).await;
+            narrow_generated_udp_wildcards(&mut names, &resolver, &target).await;
             let udp_hosts = names
                 .iter()
                 .filter(|name| name.protocol == TransportProtocol::Udp)
@@ -604,6 +620,35 @@ mod tests {
             assert_eq!(udp_hosts, vec![expected_host]);
             assert!(!udp_hosts.contains(&unexpected_host));
         }
+    }
+
+    #[test]
+    fn routing_url_prefers_proxy_then_route_then_target() {
+        let target = Url::parse("sip:target.example.com").unwrap();
+        let proxy = Url::parse("sip:proxy.example.com").unwrap();
+        let mut message = SipMessage::request_str(SipMethod::Options, &target.to_string()).unwrap();
+        assert_eq!(routing_url_for_request(&target, None, &message), target);
+        assert_eq!(
+            routing_url_for_request(&target, Some(&proxy), &message),
+            proxy
+        );
+
+        let route_message = SipMessage::parse_strict(
+            b"OPTIONS sip:target.example.com SIP/2.0\r\nRoute: <sip:route.example.com;lr>\r\n\r\n"
+                .to_vec(),
+        )
+        .unwrap();
+        assert_eq!(
+            routing_url_for_request(&target, None, &route_message)
+                .host
+                .as_deref(),
+            Some("route.example.com")
+        );
+        message = route_message;
+        assert_eq!(
+            routing_url_for_request(&target, Some(&proxy), &message),
+            proxy
+        );
     }
 
     #[test]
