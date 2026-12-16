@@ -194,6 +194,25 @@ async fn udp_invite_cancel_produces_cancel_200_and_invite_487() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timeout_before_provisional_completes_delayed_cancel() {
+    let (_server, server_addr) = udp_agent().await;
+    let (client, _) = udp_agent().await;
+    let uri = format!("sip:nobody@{server_addr};transport=udp");
+    let outgoing = client
+        .send_request(request(SipMethod::Invite, uri, "cancel-timeout", 1))
+        .await
+        .unwrap();
+    let cancel_outgoing = outgoing.cancel().await.unwrap();
+
+    let invite_response = next_response(&outgoing).await;
+    assert_eq!(status(&invite_response), 408);
+    assert_eq!(status(&next_response(&cancel_outgoing).await), 481);
+
+    client.shutdown().await;
+    _server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_and_tcp_non_invite_transactions_complete() {
     for protocol in [TransportProtocol::Udp, TransportProtocol::Tcp] {
         for (method, cseq) in [

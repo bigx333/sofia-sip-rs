@@ -876,6 +876,17 @@ impl ClientActor {
     }
 
     async fn process_internal_response(&mut self, status: u16, reason: TerminationReason) {
+        if status >= 200 {
+            // An internally generated final response ends the INVITE just as
+            // a wire final response does. If CANCEL is still delayed waiting
+            // for a provisional that will now never arrive, complete that
+            // transaction instead of leaving its caller without an outcome.
+            if let Some(cancel_id) = self.transaction.take_pending_cancel() {
+                if let Some(cancel) = self.core.outgoing.find_by_id(cancel_id) {
+                    cancel.internal_response(481, TerminationReason::FinalResponse);
+                }
+            }
+        }
         let response = build_response(
             &self.base_request,
             status,
