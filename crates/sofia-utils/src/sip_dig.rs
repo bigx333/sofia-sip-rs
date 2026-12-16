@@ -674,10 +674,14 @@ fn endpoint_weight_data(
         }
     }
     let mut srv_weight_totals = HashMap::<(SipTransport, u16), u64>::new();
+    let mut srv_group_target_counts = HashMap::<(SipTransport, u16), usize>::new();
     for ((transport, priority, _, _, _), weight) in &srv_weights {
         *srv_weight_totals
             .entry((*transport, *priority))
             .or_insert(0) += u64::from(*weight);
+        *srv_group_target_counts
+            .entry((*transport, *priority))
+            .or_insert(0) += 1;
     }
     let srv_transport_count = srv_transports.len().max(1) as f64;
 
@@ -718,7 +722,12 @@ fn endpoint_weight_data(
                 .unwrap_or(1)
                 .max(1);
             if total == 0 {
-                1.0 / addresses as f64 / srv_transport_count
+                let target_count = srv_group_target_counts
+                    .get(&(result.transport, priority))
+                    .copied()
+                    .unwrap_or(1)
+                    .max(1);
+                1.0 / target_count as f64 / addresses as f64 / srv_transport_count
             } else {
                 f64::from(weight) / total as f64 / addresses as f64 / srv_transport_count
             }
@@ -1033,6 +1042,19 @@ mod tests {
             "\t1 0.250 udp 5070 127.0.0.1\n\
              \t1 0.250 udp 5070 127.0.0.2\n\
              \t1 0.500 udp 5070 127.0.0.3\n"
+        );
+    }
+
+    #[test]
+    fn zero_weight_srv_targets_share_the_priority_group_equally() {
+        let results = vec![
+            srv_result("127.0.0.1", "a.example.com", 0),
+            srv_result("127.0.0.2", "b.example.com", 0),
+        ];
+        assert_eq!(
+            format_targets(&results),
+            "\t1 0.500 udp 5070 127.0.0.1\n\
+             \t1 0.500 udp 5070 127.0.0.2\n"
         );
     }
 
