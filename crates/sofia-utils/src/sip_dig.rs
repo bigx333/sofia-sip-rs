@@ -1,6 +1,6 @@
 //! Core logic for the RFC 3263 `sip-dig` resolver command.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr};
 
@@ -407,11 +407,21 @@ fn endpoint_weight_data(
 ) -> (HashMap<usize, u32>, HashMap<usize, f64>) {
     let mut preferences = HashMap::new();
     let mut weights = HashMap::new();
-    let mut priority_ranks = BTreeMap::new();
+    // Upstream increments the displayed preference independently for each
+    // SRV priority group it processes. Since transports are queried in
+    // separate groups, identical priority numbers on different transports
+    // still receive sequential preferences rather than merging into one rank.
+    let mut priority_ranks = HashMap::<(SipTransport, u16), u32>::new();
+    let mut next_priority_rank = 1u32;
     for result in results {
         if let Some(priority) = result.priority {
-            let rank = priority_ranks.len() + 1;
-            priority_ranks.entry(priority).or_insert(rank);
+            priority_ranks
+                .entry((result.transport, priority))
+                .or_insert_with(|| {
+                    let rank = next_priority_rank;
+                    next_priority_rank = next_priority_rank.saturating_add(1);
+                    rank
+                });
         }
     }
 
@@ -455,7 +465,10 @@ fn endpoint_weight_data(
         let preference = if result.source == SipResolutionSource::Numeric {
             u32::try_from(index + 1).unwrap_or(u32::MAX)
         } else if let Some(priority) = result.priority {
-            u32::try_from(priority_ranks.get(&priority).copied().unwrap_or(1)).unwrap_or(u32::MAX)
+            priority_ranks
+                .get(&(result.transport, priority))
+                .copied()
+                .unwrap_or(1)
         } else {
             1
         };
@@ -712,15 +725,26 @@ mod tests {
         assert_eq!(target.scheme, SipScheme::Sips);
     }
 
-    fn srv_result(ip: &str, target: &str, weight: u16) -> SipResolvedTarget {
+    fn srv_result_for(
+        ip: &str,
+        target: &str,
+        transport: SipTransport,
+        priority: u16,
+    ) -> SipResolvedTarget {
         SipResolvedTarget {
             address: format!("{ip}:5070").parse().unwrap(),
-            transport: SipTransport::Udp,
+            transport,
             canonical_name: Some(target.to_owned()),
             source: SipResolutionSource::Srv,
-            priority: Some(10),
-            weight: Some(weight),
+            priority: Some(priority),
+            weight: Some(100),
         }
+    }
+
+    fn srv_result(ip: &str, target: &str, weight: u16) -> SipResolvedTarget {
+        let mut result = srv_result_for(ip, target, SipTransport::Udp, 10);
+        result.weight = Some(weight);
+        result
     }
 
     #[test]
@@ -735,6 +759,22 @@ mod tests {
             "\t1 0.250 udp 5070 127.0.0.1\n\
              \t1 0.250 udp 5070 127.0.0.2\n\
              \t1 0.500 udp 5070 127.0.0.3\n"
+        );
+    }
+
+    #[test]
+    fn same_srv_priority_on_separate_transports_gets_sequential_ranks() {
+        let results = vec![
+            srv_result_for("127.0.0.1", "udp-primary.example.com", SipTransport::Udp, 10),
+            srv_result_for("127.0.0.2", "udp-backup.example.com", SipTransport::Udp, 20),
+            srv_result_for("127.0.0.3", "tcp-primary.example.com", SipTransport::Tcp, 10),
+        ];
+        let output = format_targets(&results);
+        assert_eq!(
+            output,
+            "\t1 0.500 udp 5070 127.0.0.1\n\
+             \t2 0.500 udp 5070 127.0.0.2\n\
+             \t3 0.500 tcp 5070 127.0.0.3\n"
         );
     }
 
