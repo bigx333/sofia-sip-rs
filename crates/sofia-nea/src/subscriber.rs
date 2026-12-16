@@ -1057,6 +1057,7 @@ async fn send_subscribe(
     expires: Option<u32>,
     kind: SubscribeKind,
 ) -> Result<()> {
+    let mut saved_notify_tracking = None;
     {
         let mut state = subscription
             .state
@@ -1085,6 +1086,7 @@ async fn send_subscribe(
             // can reach the wire. NTA starts the transaction actor before
             // send_request returns, so resetting afterwards can erase a fast
             // early NOTIFY on loopback or tightly coupled proxies.
+            saved_notify_tracking = Some((state.notify_received, state.expires_from_notify));
             state.notify_received = false;
             state.expires_from_notify = false;
         }
@@ -1095,6 +1097,7 @@ async fn send_subscribe(
     let request = match build_result {
         Ok(request) => request,
         Err(error) => {
+            restore_notify_tracking(&subscription, saved_notify_tracking);
             clear_outstanding(&subscription, kind);
             return Err(error);
         }
@@ -1118,10 +1121,26 @@ async fn send_subscribe(
             Ok(())
         }
         Err(error) => {
+            restore_notify_tracking(&subscription, saved_notify_tracking);
             clear_outstanding(&subscription, kind);
             Err(error.into())
         }
     }
+}
+
+fn restore_notify_tracking(subscription: &Arc<SubscriptionInner>, saved: Option<(bool, bool)>) {
+    let Some((notify_received, expires_from_notify)) = saved else {
+        return;
+    };
+    let mut state = subscription
+        .state
+        .lock()
+        .expect("subscription mutex poisoned");
+    // send_request only fails before the transaction reaches the wire, so the
+    // previous transaction-era NOTIFY state is still the best renewal signal.
+    // Preserve any independent NOTIFY state that may have arrived meanwhile.
+    state.notify_received |= notify_received;
+    state.expires_from_notify |= expires_from_notify;
 }
 
 async fn build_subscribe(

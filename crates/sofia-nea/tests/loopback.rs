@@ -8,6 +8,7 @@ use sofia_nea::{
     SubscribeRequest, SubscriberEvent, SubscriberNotification, TerminationReason,
 };
 use sofia_nta::{NtaAgent, NtaConfig};
+use sofia_sip::Contact;
 use sofia_tport::{TpName, TransportProtocol};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -1119,6 +1120,61 @@ async fn one_second_subscription_reports_nonzero_expiry_and_refreshes_early() {
     let active = wait_notify(&peers.client_events, SubState::Active).await;
     assert_eq!(active.state.expires, Some(1));
     assert_eq!(wait_server_refresh(&peers.server).await, 1);
+    assert_eq!(
+        wait_subscribe_response(&peers.client_events, SubscribeKind::Refresh)
+            .await
+            .0,
+        200
+    );
+
+    subscription.close();
+    peers.client_events.close();
+    peers.client.close().await;
+    peers.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_refresh_target_lookup_does_not_disable_auto_renewal() {
+    let package = presence_package().with_expires(2, 2, 6);
+    let peers = peers(
+        package,
+        NeaServerConfig::fast_test().with_authorization_policy(AuthorizationPolicy::Automatic),
+        NeaClientConfig::fast_test().with_local_uri("sip:watcher@localhost.invalid"),
+    )
+    .await;
+
+    let subscription = peers
+        .client
+        .subscribe(subscribe_request(peers.server_addr, "presence", 2))
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_subscribe_response(&peers.client_events, SubscribeKind::Initial)
+            .await
+            .0,
+        200
+    );
+    let _ = wait_notify(&peers.client_events, SubState::Active).await;
+
+    // IPv6 loopback is unresolvable for this IPv4-only UDP client. The first
+    // automatic refresh therefore fails before a transaction reaches the wire.
+    let unreachable = Contact::parse_list(b"<sip:resource@[::1]:1;transport=udp>")
+        .unwrap()
+        .remove(0);
+    subscription.leg().set_remote_target(&unreachable);
+    peers
+        .client_events
+        .wait_for("refresh resolution error", |event| {
+            matches!(event, SubscriberEvent::Error { .. })
+        })
+        .await;
+
+    let restored = Contact::parse_list(format!("<{}>", target(peers.server_addr)).as_bytes())
+        .unwrap()
+        .remove(0);
+    subscription.leg().set_remote_target(&restored);
+
+    assert_eq!(wait_server_refresh(&peers.server).await, 2);
     assert_eq!(
         wait_subscribe_response(&peers.client_events, SubscribeKind::Refresh)
             .await
