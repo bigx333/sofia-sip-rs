@@ -163,12 +163,35 @@ pub fn annotate_top_via(
     changed
 }
 
+fn canonical_host_text(host_bytes: &[u8]) -> String {
+    let host_text = String::from_utf8_lossy(host_bytes);
+    host_text
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(&host_text)
+        .to_owned()
+}
+
+fn is_multicast_host(host_bytes: &[u8]) -> bool {
+    canonical_host_text(host_bytes)
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_multicast())
+}
+
+fn trusted_maddr(via: &sofia_sip::Via) -> Option<&[u8]> {
+    via.maddr
+        .as_deref()
+        .filter(|maddr| is_multicast_host(maddr))
+}
+
 /// Determines where a response to `request` must be sent.
 ///
 /// Reliable transports always use the connection peer address. UDP follows
 /// RFC 3581: an honored `rport` selects the packet source address; otherwise
-/// `maddr`, then `received`, then sent-by is used, with the Via port or the
-/// transport default.
+/// a multicast `maddr`, then `received`, then sent-by is used, with the Via
+/// port or the transport default. Non-multicast `maddr` values are ignored:
+/// they are not valid multicast indications and must not redirect responses
+/// to an attacker-chosen unicast address.
 #[must_use]
 pub fn response_destination(
     request: &SipMessage,
@@ -190,17 +213,10 @@ pub fn response_destination(
         ));
     }
 
-    let host_bytes = via
-        .maddr
-        .as_deref()
+    let host_bytes = trusted_maddr(via)
         .or(via.received.as_deref())
         .unwrap_or(&via.host);
-    let host_text = String::from_utf8_lossy(host_bytes);
-    let host = host_text
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .unwrap_or(&host_text)
-        .to_owned();
+    let host = canonical_host_text(host_bytes);
     let port = via
         .port
         .as_deref()
@@ -382,17 +398,10 @@ pub(crate) fn stripped_response_destination_with_rport(
     honor_rport: bool,
 ) -> Option<(String, u16)> {
     let via = response.vias().first().copied()?;
-    let host_bytes = via
-        .maddr
-        .as_deref()
+    let host_bytes = trusted_maddr(via)
         .or(via.received.as_deref())
         .unwrap_or(&via.host);
-    let host_text = String::from_utf8_lossy(host_bytes);
-    let host = host_text
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .unwrap_or(&host_text)
-        .to_owned();
+    let host = canonical_host_text(host_bytes);
     let rport = honor_rport.then(|| {
         via.rport
             .as_deref()
@@ -454,6 +463,52 @@ mod tests {
         assert_eq!(
             response_destination(&message, &transport, true),
             Some(("198.51.100.4".to_owned(), 4444))
+        );
+    }
+
+    fn request_without_rport(maddr: &str) -> SipMessage {
+        SipMessage::parse(&format!(
+            "OPTIONS sip:example.com SIP/2.0\r\n\
+             Via: SIP/2.0/UDP 192.0.2.1:5060;branch=z9hG4bKabc;maddr={maddr}\r\n\
+             Max-Forwards: 70\r\n\
+             From: <sip:a@example.com>;tag=1\r\n\
+             To: <sip:b@example.com>\r\n\
+             Call-ID: c\r\n\
+             CSeq: 9 OPTIONS\r\n\
+             Content-Length: 0\r\n\r\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn response_destination_ignores_non_multicast_maddr() {
+        let message = request_without_rport("198.51.100.99");
+        let remote = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 4)), 4444);
+        let transport = MessageTransport {
+            transport_id: 1,
+            protocol: TransportProtocol::Udp,
+            local_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 5060),
+            remote_addr: remote,
+        };
+        assert_eq!(
+            response_destination(&message, &transport, false),
+            Some(("192.0.2.1".to_owned(), 5060))
+        );
+    }
+
+    #[test]
+    fn response_destination_accepts_multicast_maddr() {
+        let message = request_without_rport("224.0.1.75");
+        let remote = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 4)), 4444);
+        let transport = MessageTransport {
+            transport_id: 1,
+            protocol: TransportProtocol::Udp,
+            local_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 5060),
+            remote_addr: remote,
+        };
+        assert_eq!(
+            response_destination(&message, &transport, false),
+            Some(("224.0.1.75".to_owned(), 5060))
         );
     }
 
