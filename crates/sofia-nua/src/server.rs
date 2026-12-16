@@ -426,7 +426,14 @@ impl Actor {
         if let Some((interval, refresher)) = negotiated_timer {
             self.install_session_timer(handle_id, interval, refresher);
         }
-        self.emit_state(handle_id, CallState::Completing);
+        let established = self
+            .handles
+            .get(&handle_id)
+            .and_then(|handle| handle.call.as_ref())
+            .is_some_and(|call| call.established);
+        if !established {
+            self.emit_state(handle_id, CallState::Completing);
+        }
     }
 
     async fn process_incoming_update(&mut self, handle_id: u64, transaction: IncomingHandle) {
@@ -1156,17 +1163,29 @@ impl Actor {
         }
 
         if record.kind == IncomingKind::Invite {
+            let established = self
+                .handles
+                .get(&handle_id)
+                .and_then(|handle| handle.call.as_ref())
+                .is_some_and(|call| call.established);
             if (200..300).contains(&status) {
-                self.emit_state(handle_id, CallState::Completing);
+                if !established {
+                    self.emit_state(handle_id, CallState::Completing);
+                }
             } else if status >= 300 {
                 if let Some(handle) = self.handles.get_mut(&handle_id) {
                     if let Some(call) = &mut handle.call {
                         call.process_reject();
                     }
                 }
-                self.remove_dialog_usage(handle_id, DialogUsage::Invite);
-                self.emit_state(handle_id, CallState::Terminated);
-            } else if (101..=199).contains(&status) {
+                if !established {
+                    // Rejecting a re-INVITE only rolls its offer back; the
+                    // established dialog survives. A rejected initial INVITE
+                    // ends the usage.
+                    self.remove_dialog_usage(handle_id, DialogUsage::Invite);
+                    self.emit_state(handle_id, CallState::Terminated);
+                }
+            } else if (101..=199).contains(&status) && !established {
                 self.emit_state(handle_id, CallState::Early);
             }
         }
@@ -1350,7 +1369,14 @@ impl Actor {
     async fn process_invite_response(&mut self, handle_id: u64, response: &SipMessage) {
         let status = response_status(response);
         if (101..=199).contains(&status) {
-            self.emit_state(handle_id, CallState::Proceeding);
+            let established = self
+                .handles
+                .get(&handle_id)
+                .and_then(|handle| handle.call.as_ref())
+                .is_some_and(|call| call.established);
+            if !established {
+                self.emit_state(handle_id, CallState::Proceeding);
+            }
             let mut prack_plan = None;
             if let Some(handle) = self.handles.get_mut(&handle_id) {
                 if let Some(call) = &mut handle.call {
@@ -1385,13 +1411,15 @@ impl Actor {
                 match self.agent.send_prack(&leg, &original, response).await {
                     Ok(prack) => {
                         self.track_outgoing(handle_id, PendingKind::Prack, prack, false);
-                        self.emit_state(handle_id, CallState::Early);
+                        if !established {
+                            self.emit_state(handle_id, CallState::Early);
+                        }
                     }
                     Err(error) => {
                         self.emit_error(handle_id, format!("failed to send PRACK: {error}"), false);
                     }
                 }
-            } else {
+            } else if !established {
                 self.emit_state(handle_id, CallState::Early);
             }
             return;
@@ -1401,6 +1429,7 @@ impl Actor {
             let mut ack_plan = None;
             let mut media_error = None;
             let mut timer_plan = None;
+            let mut replaced_leg = None;
             {
                 let handle = self
                     .handles
@@ -1415,12 +1444,26 @@ impl Actor {
                     if let Some(outgoing) = call.outgoing_invite.clone() {
                         match self.agent.leg_from_outgoing(&outgoing, response) {
                             Ok(leg) => {
-                                if let Some(dialog) = &mut handle.dialog {
-                                    dialog.leg.set_remote(leg.remote().expect("dialog remote"));
+                                let same_dialog = handle
+                                    .dialog
+                                    .as_ref()
+                                    .is_some_and(|dialog| dialog.leg.id() == leg.id());
+                                if same_dialog {
+                                    let dialog =
+                                        handle.dialog.as_mut().expect("dialog checked above");
+                                    if let Some(remote) = leg.remote() {
+                                        dialog.leg.set_remote(remote);
+                                    }
                                     dialog.add_usage(DialogUsage::Invite);
                                 } else {
-                                    handle.dialog =
-                                        Some(DialogState::new(leg, DialogUsage::Invite));
+                                    // A reused handle starts every new initial INVITE with
+                                    // a fresh Call-ID. Keeping the previous dialog would
+                                    // send the ACK (and every in-dialog request) with the
+                                    // dead dialog's identifiers.
+                                    replaced_leg = handle
+                                        .dialog
+                                        .replace(DialogState::new(leg, DialogUsage::Invite))
+                                        .map(|dialog| dialog.leg.id());
                                 }
                             }
                             Err(error) => {
@@ -1447,7 +1490,9 @@ impl Actor {
                         call.set_session_timer(interval, refresher);
                         timer_plan = call.session_timer;
                     }
-                    call.state = CallState::Completing;
+                    if !call.established {
+                        call.state = CallState::Completing;
+                    }
                     if self.config.auto_ack {
                         if let Some(dialog) = &handle.dialog {
                             ack_plan = Some((dialog.leg.clone(), invite, response.clone()));
@@ -1456,6 +1501,9 @@ impl Actor {
                         call.pending_ack = Some((invite, response.clone()));
                     }
                 }
+            }
+            if let Some(leg_id) = replaced_leg {
+                self.agent.remove_leg(&leg_id);
             }
             if let Some(error) = media_error {
                 self.emit_error(handle_id, error, true);
@@ -1482,25 +1530,21 @@ impl Actor {
         }
 
         if status >= 300 {
+            // `established` is stable across the re-INVITE transaction, unlike
+            // the transient call state: a rejected re-INVITE rolls the offer
+            // back but leaves the live dialog untouched.
             let was_established = self
                 .handles
                 .get(&handle_id)
                 .and_then(|handle| handle.call.as_ref())
-                .is_some_and(|call| call.state == CallState::Ready);
+                .is_some_and(|call| call.established);
             if let Some(handle) = self.handles.get_mut(&handle_id) {
                 if let Some(call) = &mut handle.call {
                     call.process_reject();
-                    if was_established {
-                        call.state = CallState::Ready;
-                    }
                 }
             }
             if !was_established {
                 self.remove_dialog_usage(handle_id, DialogUsage::Invite);
-            }
-            if was_established {
-                self.emit_state(handle_id, CallState::Ready);
-            } else {
                 self.emit_state(handle_id, CallState::Terminated);
             }
         }

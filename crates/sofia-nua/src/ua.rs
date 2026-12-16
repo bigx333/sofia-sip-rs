@@ -456,6 +456,9 @@ impl Actor {
             return;
         };
         let previous = call.transition(state);
+        if previous == state {
+            return;
+        }
         let envelope = EventEnvelope::new(self.public_handle(handle_id));
         self.emit(NuaEvent::IState(StateEvent {
             envelope,

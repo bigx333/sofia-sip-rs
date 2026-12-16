@@ -65,6 +65,12 @@ pub struct CallSession {
     pub session_timer: Option<SessionTimerState>,
     /// Automatic 422 retries used for the current offer.
     pub session_timer_retries: u8,
+    /// Whether the INVITE usage has been established with a successful
+    /// initial transaction. Unlike `state`, which tracks individual
+    /// transactions, this stays true across re-INVITE and UPDATE
+    /// renegotiation so error handling can distinguish a failed initial
+    /// INVITE from a failed re-INVITE on a live call.
+    pub established: bool,
 }
 
 impl CallSession {
@@ -97,6 +103,7 @@ impl CallSession {
             remote_offer_received: false,
             session_timer: None,
             session_timer_retries: 0,
+            established: false,
         })
     }
 
@@ -192,6 +199,7 @@ impl CallSession {
     /// Activates media without changing the high-level state.
     pub(crate) fn activate_media(&mut self) {
         self.soa.activate();
+        self.established = true;
     }
 
     /// Terminates media without changing the high-level state.
@@ -200,6 +208,7 @@ impl CallSession {
         self.local_offer_outstanding = false;
         self.remote_offer_pending = false;
         self.session_timer = None;
+        self.established = false;
     }
 
     /// Transitions state and returns the previous state.

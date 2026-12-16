@@ -396,6 +396,69 @@ async fn simultaneous_reinvites_return_491_glare() {
         })
         .await;
 
+    // Glare rejections must not tear the established dialog down: a fresh
+    // re-INVITE after the collision is answered with 200 and media continues.
+    caller_call.invite(RequestOptions::default()).await.unwrap();
+    caller_events
+        .wait_for("post-glare re-INVITE 200", |event| {
+            response_is(event, "invite", 200)
+        })
+        .await;
+
+    caller.shutdown().await.unwrap();
+    callee.shutdown().await.unwrap();
+    caller_events.close();
+    callee_events.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reused_handle_second_call_is_acknowledged() {
+    let mut callee_config = test_config("bob");
+    callee_config.auto_answer = true;
+    let (callee, callee_rx) = Nua::start(callee_config).await.unwrap();
+    let (caller, caller_rx) = Nua::start(test_config("alice")).await.unwrap();
+    let callee_events = Events::start(callee_rx);
+    let caller_events = Events::start(caller_rx);
+
+    let call = caller.handle(target("bob", callee.local_addrs()[0]));
+    call.invite(RequestOptions::default()).await.unwrap();
+    callee_events
+        .wait_for("first incoming INVITE", |event| {
+            matches!(event, NuaEvent::IInvite(_))
+        })
+        .await;
+    caller_events
+        .wait_for("first caller ready", |event| is_state(event, CallState::Ready))
+        .await;
+    callee_events
+        .wait_for("first callee ready", |event| is_state(event, CallState::Ready))
+        .await;
+    call.bye().await.unwrap();
+    caller_events
+        .wait_for("first BYE 200", |event| response_is(event, "bye", 200))
+        .await;
+    caller_events
+        .wait_for("first caller terminated", |event| {
+            is_state(event, CallState::Terminated)
+        })
+        .await;
+
+    // A second initial INVITE on the same handle uses a fresh Call-ID, so the
+    // callee only reaches Ready when the end-to-end ACK carries the new
+    // dialog's identifiers rather than the terminated dialog's.
+    call.invite(RequestOptions::default()).await.unwrap();
+    callee_events
+        .wait_for("second incoming INVITE", |event| {
+            matches!(event, NuaEvent::IInvite(_))
+        })
+        .await;
+    caller_events
+        .wait_for("second caller ready", |event| is_state(event, CallState::Ready))
+        .await;
+    callee_events
+        .wait_for("second callee ready", |event| is_state(event, CallState::Ready))
+        .await;
+
     caller.shutdown().await.unwrap();
     callee.shutdown().await.unwrap();
     caller_events.close();
