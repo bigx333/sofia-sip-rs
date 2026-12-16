@@ -690,6 +690,22 @@ impl Actor {
             .get(&handle_id)
             .and_then(|handle| handle.notifier.as_ref())
             .is_some_and(|notifier| notifier.event.eq_ignore_ascii_case(&event));
+        let teardown_pending = self
+            .handles
+            .get(&handle_id)
+            .and_then(|handle| handle.notifier.as_ref())
+            .is_some_and(|notifier| notifier.teardown_pending);
+        if existing_notifier && teardown_pending {
+            // The subscription is already terminating; its final NOTIFY is
+            // queued or on the wire. Renewing it would be answered here but
+            // immediately destroyed by the pending teardown, so refuse the
+            // renewal exactly as if the subscription were already gone.
+            let _ = transaction
+                .reply(481, Some("Subscription Does Not Exist"))
+                .await;
+            self.forget_incoming(handle_id, transaction.id());
+            return;
+        }
         if existing_notifier {
             let transaction = self.store_incoming(handle_id, transaction, IncomingKind::Subscribe);
             let envelope =

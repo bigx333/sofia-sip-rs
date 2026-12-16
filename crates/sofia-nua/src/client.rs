@@ -35,7 +35,7 @@ impl Actor {
         include_contact: bool,
         contact_uri: &str,
     ) -> Result<SipMessage> {
-        let mut message = SipMessage::request_str(method, target)?;
+        let mut message = SipMessage::request_str(method.clone(), target)?;
         let mut from = parse_addr(&config.from_uri)?;
         if from.tag.is_none() {
             // The dialog identity of this request is registered before it is
@@ -59,6 +59,17 @@ impl Actor {
             SipHeaderValue::CallId(CallId {
                 id: crate::util::unique_token().into_bytes(),
             }),
+        );
+        // The same holds for the opening CSeq: the early dialog leg is seeded
+        // from this message, and sequence continuity inside the resulting
+        // dialog depends on the leg starting exactly here. RFC 3261 Section
+        // 12.1.1 recommends a randomized initial value.
+        let entropy = crate::util::unique_token().into_bytes();
+        let sequence =
+            u32::from_be_bytes([entropy[0], entropy[1], entropy[2], entropy[3]]) % 10000 + 1;
+        message.set_typed_header(
+            "CSeq",
+            SipHeaderValue::CSeq(cseq_header(sequence, method.clone())),
         );
         apply_common_headers(&mut message, config, contact_uri, include_contact)?;
         Ok(message)
