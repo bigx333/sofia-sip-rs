@@ -302,6 +302,7 @@ struct ClientSubscriptionState {
     expires_at: Option<Instant>,
     desired_expires: u32,
     notify_received: bool,
+    expires_from_notify: bool,
     dialog_active: bool,
     outstanding: Option<SubscribeKind>,
     closed: bool,
@@ -598,6 +599,7 @@ impl NeaClient {
                     expires_at: None,
                     desired_expires: request.expires,
                     notify_received: false,
+                    expires_from_notify: false,
                     dialog_active: true,
                     outstanding: None,
                     closed: false,
@@ -955,6 +957,7 @@ async fn process_notify(
             SubState::Pending | SubState::Active | SubState::Extended => {
                 state.substate = parsed_state.state;
                 if let Some(expires) = parsed_state.expires {
+                    state.expires_from_notify = true;
                     install_expiration(&mut state, expires);
                 }
             }
@@ -1096,6 +1099,7 @@ async fn send_subscribe(
                     .expect("subscription mutex poisoned");
                 if kind != SubscribeKind::Unsubscribe {
                     state.notify_received = false;
+                    state.expires_from_notify = false;
                 }
                 if let Some(expires) = expires {
                     state.desired_expires = expires;
@@ -1316,12 +1320,20 @@ fn apply_successful_subscribe_response(
         state.refresh_at = None;
         state.expires_at = None;
     } else if state.dialog_active && state.substate != SubState::Terminated {
-        // A successful response is proof that this SUBSCRIBE transaction was
+        // A successful refresh is proof that this SUBSCRIBE transaction was
         // renewed, even when an earlier NOTIFY already arrived on the dialog.
-        // NOTIFYs received after the response can still replace this with a
-        // fresher remaining lifetime.
-        if let Some(expires) = expires {
-            install_expiration(state, expires);
+        // During initial subscription, however, an expires-bearing NOTIFY is
+        // authoritative and may deliberately shorten the lifetime in the
+        // response that arrives afterwards.
+        let response_is_authoritative = match kind {
+            SubscribeKind::Initial | SubscribeKind::Resubscribe => !state.expires_from_notify,
+            SubscribeKind::Refresh => true,
+            SubscribeKind::Unsubscribe => false,
+        };
+        if response_is_authoritative {
+            if let Some(expires) = expires {
+                install_expiration(state, expires);
+            }
         }
     }
 }
@@ -1499,6 +1511,7 @@ mod tests {
             expires_at: None,
             desired_expires: 0,
             notify_received: true,
+            expires_from_notify: false,
             dialog_active,
             outstanding: None,
             closed: false,
@@ -1516,6 +1529,29 @@ mod tests {
             .expires_at
             .is_some_and(|deadline| deadline >= before + Duration::from_secs(2)));
         assert!(state.refresh_at.is_some());
+    }
+
+    #[test]
+    fn initial_response_does_not_overwrite_a_notify_expiration() {
+        let mut state = client_state(SubState::Active, true);
+        state.expires_from_notify = true;
+        let notify_deadline = Instant::now() + Duration::from_secs(1);
+        let notify_refresh = Instant::now() + Duration::from_millis(500);
+        state.expires_at = Some(notify_deadline);
+        state.refresh_at = Some(notify_refresh);
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Initial, Some(4));
+        assert_eq!(state.expires_at, Some(notify_deadline));
+        assert_eq!(state.refresh_at, Some(notify_refresh));
+    }
+
+    #[test]
+    fn initial_response_applies_when_notify_omitted_expiration() {
+        let mut state = client_state(SubState::Active, true);
+        let before = Instant::now();
+        apply_successful_subscribe_response(&mut state, SubscribeKind::Initial, Some(2));
+        assert!(state
+            .expires_at
+            .is_some_and(|deadline| deadline >= before + Duration::from_secs(2)));
     }
 
     #[test]
