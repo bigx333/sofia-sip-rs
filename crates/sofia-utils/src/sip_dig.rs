@@ -201,9 +201,7 @@ enum CliOptionEvent {
     Ipv6,
 }
 
-fn scan_cli_option_events(
-    arguments: &[std::ffi::OsString],
-) -> Result<Vec<CliOptionEvent>, String> {
+fn scan_cli_option_events(arguments: &[std::ffi::OsString]) -> Result<Vec<CliOptionEvent>, String> {
     let mut events = Vec::new();
     let mut positional_only = false;
     let mut index = 1;
@@ -270,10 +268,7 @@ fn scan_cli_option_events(
                             }
                             arguments[index].to_string_lossy().into_owned()
                         } else {
-                            remainder
-                                .strip_prefix('=')
-                                .unwrap_or(remainder)
-                                .to_owned()
+                            remainder.strip_prefix('=').unwrap_or(remainder).to_owned()
                         };
                         events.push(CliOptionEvent::Transport(parse_transport_name(&value)?));
                         break;
@@ -918,22 +913,12 @@ mod tests {
         assert!(!combined.srv);
         assert_eq!(combined.family, AddressFamily::Ipv6Only);
 
-        let transport_first = parse([
-            "sip-dig",
-            "--transport=tcp",
-            "--udp",
-            "sip:example.com",
-        ]);
+        let transport_first = parse(["sip-dig", "--transport=tcp", "--udp", "sip:example.com"]);
         assert_eq!(
             transport_first.transports,
             vec![SipTransport::Tcp, SipTransport::Udp]
         );
-        let udp_first = parse([
-            "sip-dig",
-            "--udp",
-            "--transport=tcp",
-            "sip:example.com",
-        ]);
+        let udp_first = parse(["sip-dig", "--udp", "--transport=tcp", "sip:example.com"]);
         assert_eq!(
             udp_first.transports,
             vec![SipTransport::Udp, SipTransport::Tcp]

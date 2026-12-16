@@ -5,9 +5,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use clap::Parser;
 use sofia_sip_ua::nta::{NtaAgent, NtaConfig, NtaError, OutgoingEvent};
-use sofia_sip_ua::sip::{
-    Addr, MaxForwards, SipHeader, SipHeaderValue, SipMessage, SipMethod,
-};
+use sofia_sip_ua::sip::{Addr, MaxForwards, SipHeader, SipHeaderValue, SipMessage, SipMethod};
 use sofia_sip_ua::sresolv::{SipResolutionOptions, SipTransport, SresResolver, SresSipResolver};
 use sofia_sip_ua::tport::{
     webpki_client_config, SelfSignedTlsIdentity, TpName, TportError, TransportProtocol,
@@ -303,8 +301,7 @@ async fn narrow_generated_udp_wildcards(
     // routing URI once up front and keep the wildcard family of the first UDP
     // target. Stream listeners do not need this treatment: their outbound
     // connection is not constrained by the listener's address family.
-    let Some(prefer_ipv4) = first_udp_target_is_ipv4(resolver, routing_url).await
-    else {
+    let Some(prefer_ipv4) = first_udp_target_is_ipv4(resolver, routing_url).await else {
         return;
     };
     names.retain(|name| {
@@ -441,9 +438,7 @@ fn url_requires_tls(url: &Url) -> bool {
 fn tls_needed(target: &Url, proxy: Option<&Url>, bind_names: &[TpName]) -> bool {
     url_requires_tls(target)
         || proxy.is_some_and(url_requires_tls)
-        || bind_names
-            .iter()
-            .any(|name| name.protocol.is_secure())
+        || bind_names.iter().any(|name| name.protocol.is_secure())
 }
 
 async fn wait_for_final_response(
