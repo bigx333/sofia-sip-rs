@@ -577,6 +577,53 @@ fn http_digest_and_basic_server_cycles() {
 }
 
 #[test]
+fn escaped_equivalent_http_digest_uri_matches_canonical_target() {
+    let mut module = AuthModule::digest("example.org")
+        .with_user("user1", "", "secret")
+        .with_qop(Qop::Auth)
+        .with_master_key("server test key");
+    let request = HttpMessage::request(HttpMethod::Get, "/dir/%69ndex.html").unwrap();
+    let challenge = auth_mod_check_http_at(&mut module, &request, false, NOW);
+    let mut client = AuthClient::new();
+    client
+        .add_challenge(challenge.challenge.as_ref().unwrap(), false)
+        .unwrap();
+    client.add_credentials(AuthCredentials::new(
+        "Digest",
+        "example.org",
+        "user1",
+        "secret",
+    ));
+    let mut request = HttpMessage::request(HttpMethod::Get, "/dir/%69ndex.html").unwrap();
+    assert!(client.authenticate_http(&mut request).unwrap());
+
+    let mut authorization = request
+        .headers
+        .iter()
+        .find_map(|header| match header {
+            sofia_http::HttpHeader::Authorization(auth) => Some(auth.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let mut response = auth_digest_response_from_msg_auth(&authorization).unwrap();
+    response.uri = Some("/dir/%69ndex.html".to_owned());
+    let sessionkey = auth_digest_sessionkey(&response, "secret").unwrap();
+    response.response =
+        Some(auth_digest_response(&response, sessionkey, "GET", &request.body).unwrap());
+    authorization = response.to_msg_auth();
+    for header in &mut request.headers {
+        if let sofia_http::HttpHeader::Authorization(auth) = header {
+            *auth = authorization.clone();
+        }
+    }
+
+    assert_eq!(
+        auth_mod_check_http_at(&mut module, &request, false, NOW).status,
+        0
+    );
+}
+
+#[test]
 fn non_requests_are_bad_requests() {
     let mut module = digest_module("ims3.so.noklab.net");
     let response = SipMessage::response(200, None);

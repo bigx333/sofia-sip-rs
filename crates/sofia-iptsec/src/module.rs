@@ -15,6 +15,7 @@ use sofia_http::{HttpHeader, HttpMessage};
 use sofia_msg::parser_util::MsgParam;
 use sofia_msg::MsgAuth;
 use sofia_sip::{SipHeaderValue, SipMessage};
+use sofia_url::Url;
 
 use crate::basic::auth_basic_decode;
 use crate::digest::{
@@ -839,12 +840,23 @@ impl AuthModule {
         })
     }
 
+    fn digest_uri_matches(response_uri: &str, request_url: &Url) -> bool {
+        if response_uri == request_url.to_string() {
+            return true;
+        }
+        // The typed URL representation canonicalizes harmless percent escapes
+        // (for example `%69` to `i`). Compare the credential URI through the
+        // same representation so clients that signed the exact wire target are
+        // not rejected merely because the server parser canonicalized it.
+        Url::parse(response_uri).is_ok_and(|candidate| candidate.eq(request_url))
+    }
+
     fn check_digest(
         &mut self,
         credentials: &[&MsgAuth],
         proxy: bool,
         method: &str,
-        request_uri: &str,
+        request_url: &Url,
         body: &[u8],
         now: u64,
     ) -> AuthStatus {
@@ -873,7 +885,11 @@ impl AuthModule {
         // RFC 2617 requires the digest URI to be the same URI as the
         // request target. Without this check, a credential minted for one
         // resource could be replayed against another with the same method.
-        if response.uri.as_deref() != Some(request_uri) {
+        if response
+            .uri
+            .as_deref()
+            .map_or(true, |uri| !Self::digest_uri_matches(uri, request_url))
+        {
             return Self::bad_request("Authorization URI does not match request URI");
         }
         if response.response.is_none() {
@@ -1000,7 +1016,7 @@ impl AuthModule {
                 &credentials,
                 proxy,
                 method,
-                &request.uri.to_string(),
+                &request.uri,
                 &message.body,
                 now,
             ),
@@ -1033,7 +1049,7 @@ impl AuthModule {
                 &credentials,
                 proxy,
                 method,
-                &request.url.to_string(),
+                &request.url,
                 &message.body,
                 now,
             ),
