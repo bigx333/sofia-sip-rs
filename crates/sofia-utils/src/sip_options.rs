@@ -556,6 +556,7 @@ pub async fn execute(request: &OptionsRequest) -> Result<SipOptionsOutput, SipOp
     // RFC 3263 starts directly at the transport-specific SRV lookup when the
     // routed URI explicitly selects a transport.
     config.use_naptr = routing_uses_naptr(&routing_url);
+    config.pass_100 = request.preliminary;
     config.user_agent =
         Some(request.user_agent.clone().unwrap_or_else(|| {
             format!("sip-options (sofia-sip-rs {})", env!("CARGO_PKG_VERSION"))

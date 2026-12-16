@@ -54,6 +54,7 @@ async fn spawn_options_server_on(host: &str) -> (SocketAddr, oneshot::Sender<()>
             let missing = user.as_deref() == Some("missing");
             let slow = user.as_deref() == Some("slow");
             let ringing = user.as_deref() == Some("ringing");
+            let hundred = user.as_deref() == Some("hundred");
             let bad_extra = user.as_deref() == Some("extra")
                 && (transaction.request().header("X-Probe").is_none()
                     || transaction.request().body.as_ref() != b"probe-body");
@@ -66,6 +67,12 @@ async fn spawn_options_server_on(host: &str) -> (SocketAddr, oneshot::Sender<()>
                     continue;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if hundred {
+                transaction
+                    .reply(100, Some("Trying"))
+                    .await
+                    .expect("send 100 Trying OPTIONS response");
             }
             let status = if missing {
                 404
@@ -227,6 +234,21 @@ async fn preliminary_output_is_preserved_when_no_final_response_arrives() {
     let text = stdout(&output);
     assert!(text.starts_with("SIP/2.0 180 Ringing"), "stdout: {text}");
     assert!(!text.contains("SIP/2.0 200 OK"), "stdout: {text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preliminary_option_includes_100_trying() {
+    let (server, stop, task) = spawn_options_server().await;
+    let args = options_args(server, "hundred", &["--1XX"]);
+    let output = tokio::time::timeout(Duration::from_secs(5), run_sip_options(&args))
+        .await
+        .expect("sip-options timed out");
+    stop_options_server(stop, task).await;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.starts_with("SIP/2.0 100 Trying"), "stdout: {text}");
+    assert!(text.contains("SIP/2.0 200 OK"), "stdout: {text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
