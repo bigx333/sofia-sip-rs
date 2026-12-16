@@ -21,3 +21,11 @@ sofia-stun = { workspace = true }
 sofia-su = { workspace = true }
 sofia-tport = { workspace = true }
 sofia-url = { workspace = true }
+
+bytes = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
