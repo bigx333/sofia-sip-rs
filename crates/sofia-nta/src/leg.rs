@@ -146,6 +146,17 @@ impl Leg {
         self.state.lock().expect("leg mutex poisoned").local_cseq = cseq;
     }
 
+    /// Raises the local sequence base without moving it backwards. This is
+    /// used when a confirmed dialog is derived from a transaction whose early
+    /// leg may already have advanced through PRACK or another in-dialog
+    /// request.
+    pub(crate) fn raise_local_cseq_floor(&self, cseq: u32) {
+        let mut state = self.state.lock().expect("leg mutex poisoned");
+        if state.local_cseq < cseq {
+            state.local_cseq = cseq;
+        }
+    }
+
     /// Returns the latest observed remote CSeq number.
     #[must_use]
     pub fn remote_cseq(&self) -> Option<u32> {
@@ -388,6 +399,32 @@ impl LegTable {
             exact.retain(|existing| existing.id() != id);
             exact.push(leg);
         }
+    }
+
+    pub(crate) fn find_dialog_identity(
+        &self,
+        call_id: &[u8],
+        local_tag: Option<&[u8]>,
+        remote_tag: Option<&[u8]>,
+    ) -> Option<Leg> {
+        let exact = self.exact.lock().expect("leg table mutex poisoned");
+        let exact_id = LegId::new(
+            call_id.to_vec(),
+            local_tag.map(<[u8]>::to_vec),
+            remote_tag.map(<[u8]>::to_vec),
+        );
+        if let Some(leg) = exact.iter().find(|leg| leg.id() == exact_id) {
+            return Some(leg.clone());
+        }
+        exact
+            .iter()
+            .find(|leg| {
+                let id = leg.id();
+                id.call_id == call_id
+                    && id.local_tag.as_deref() == local_tag
+                    && id.remote_tag.is_none()
+            })
+            .cloned()
     }
 
     /// Removes a leg by exact identity.

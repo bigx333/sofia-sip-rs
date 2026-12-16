@@ -372,10 +372,28 @@ impl NtaAgent {
             .ok_or(NtaError::MissingHeader("Call-ID"))?
             .id
             .clone();
-        let leg = Leg::new_dialog(local, remote, call_id);
-        if let Some(cseq) = request.cseq() {
-            leg.set_local_cseq(cseq.sequence);
-        }
+        let existing = self.core.legs.find_dialog_identity(
+            &call_id,
+            local.tag.as_deref(),
+            remote.tag.as_deref(),
+        );
+        let leg = if let Some(existing) = existing {
+            // Reliable provisionals and the final 2xx describe successive
+            // states of the same dialog. Reusing the early leg preserves
+            // sequence numbers advanced by PRACK instead of resetting the
+            // confirmed dialog back to the INVITE CSeq.
+            existing.set_remote(remote);
+            if let Some(cseq) = request.cseq() {
+                existing.raise_local_cseq_floor(cseq.sequence);
+            }
+            existing
+        } else {
+            let leg = Leg::new_dialog(local, remote, call_id.clone());
+            if let Some(cseq) = request.cseq() {
+                leg.set_local_cseq(cseq.sequence);
+            }
+            leg
+        };
         let record_routes: Vec<_> = response.record_routes().into_iter().cloned().collect();
         let target = response
             .contacts()

@@ -1208,6 +1208,8 @@ async fn reliable_provisional_response_is_acked_by_prack() {
         .send_prack(&leg, &outgoing, &provisional)
         .await
         .unwrap();
+    let prack_cseq = prack_outgoing.request().cseq().unwrap().sequence;
+    assert_eq!(prack_cseq, 2, "first in-dialog PRACK follows INVITE CSeq 1");
     let (prack_incoming, _) = next_incoming(&server).await;
     assert_eq!(prack_incoming.method(), SipMethod::Prack);
     prack_incoming.reply(200, None).await.unwrap();
@@ -1215,7 +1217,23 @@ async fn reliable_provisional_response_is_acked_by_prack() {
     assert!(incoming.reliable_acknowledged(reliable.rseq));
 
     incoming.reply(200, None).await.unwrap();
-    assert_eq!(status(&next_response(&outgoing).await), 200);
+    let final_response = next_response(&outgoing).await;
+    assert_eq!(status(&final_response), 200);
+
+    // Confirming the dialog from the 2xx must not reset sequence state that
+    // the early dialog already advanced with PRACK.
+    let confirmed_leg = client
+        .leg_from_outgoing(&outgoing, &final_response)
+        .unwrap();
+    assert_eq!(confirmed_leg.local_cseq(), leg.local_cseq());
+    let bye = confirmed_leg
+        .build_request(SipMethod::Bye, client.config())
+        .unwrap();
+    assert!(
+        bye.cseq().unwrap().sequence > prack_cseq,
+        "first confirmed-dialog BYE must use a fresh CSeq"
+    );
+
     server.shutdown().await;
     client.shutdown().await;
 }
