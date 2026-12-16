@@ -42,11 +42,12 @@ impl SessionRefresher {
     /// its peer does, preserving the roles across the renegotiation as RFC
     /// 4028 Section 7.4 recommends.
     pub(crate) fn wire_token(self, call_uas: bool) -> &'static str {
-        let we_refresh = matches!(
-            (self, call_uas),
-            (Self::Uac, false) | (Self::Uas, true)
-        );
-        if we_refresh { "uac" } else { "uas" }
+        let we_refresh = matches!((self, call_uas), (Self::Uac, false) | (Self::Uas, true));
+        if we_refresh {
+            "uac"
+        } else {
+            "uas"
+        }
     }
 }
 

@@ -432,10 +432,14 @@ async fn reused_handle_second_call_is_acknowledged() {
         })
         .await;
     caller_events
-        .wait_for("first caller ready", |event| is_state(event, CallState::Ready))
+        .wait_for("first caller ready", |event| {
+            is_state(event, CallState::Ready)
+        })
         .await;
     callee_events
-        .wait_for("first callee ready", |event| is_state(event, CallState::Ready))
+        .wait_for("first callee ready", |event| {
+            is_state(event, CallState::Ready)
+        })
         .await;
     call.bye().await.unwrap();
     caller_events
@@ -457,10 +461,14 @@ async fn reused_handle_second_call_is_acknowledged() {
         })
         .await;
     caller_events
-        .wait_for("second caller ready", |event| is_state(event, CallState::Ready))
+        .wait_for("second caller ready", |event| {
+            is_state(event, CallState::Ready)
+        })
         .await;
     callee_events
-        .wait_for("second callee ready", |event| is_state(event, CallState::Ready))
+        .wait_for("second callee ready", |event| {
+            is_state(event, CallState::Ready)
+        })
         .await;
 
     caller.shutdown().await.unwrap();
@@ -1371,11 +1379,9 @@ async fn session_timer_refresh_falls_back_to_reinvite_without_update_support() {
     let caller_events = Events::start(caller_rx);
 
     let call = caller.handle(target("bob", callee.local_addrs()[0]));
-    call.invite(
-        RequestOptions::default().with_header("Session-Expires: 1;refresher=uac"),
-    )
-    .await
-    .unwrap();
+    call.invite(RequestOptions::default().with_header("Session-Expires: 1;refresher=uac"))
+        .await
+        .unwrap();
     callee_events
         .wait_for("incoming INVITE", |event| {
             matches!(event, NuaEvent::IInvite(_))
@@ -1437,11 +1443,9 @@ async fn session_timer_callee_refreshes_when_uas_negotiated() {
     // starts refreshing with its own UPDATEs both sides must keep agreeing
     // that the callee - and only the callee - refreshes.
     let call = caller.handle(target("bob", callee.local_addrs()[0]));
-    call.invite(
-        RequestOptions::default().with_header("Session-Expires: 1;refresher=uas"),
-    )
-    .await
-    .unwrap();
+    call.invite(RequestOptions::default().with_header("Session-Expires: 1;refresher=uas"))
+        .await
+        .unwrap();
     callee_events
         .wait_for("incoming INVITE", |event| {
             matches!(event, NuaEvent::IInvite(_))

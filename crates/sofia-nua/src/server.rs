@@ -1107,18 +1107,17 @@ impl Actor {
             .get(&handle_id)
             .and_then(|handle| handle.call.as_ref())
             .is_some_and(|call| call.uas);
-        let negotiated_timer = if record.kind == IncomingKind::Invite
-            && (200..300).contains(&status)
-        {
-            apply_session_timer_response(
-                &mut response,
-                &record.transaction.request(),
-                &self.config,
-                call_uas,
-            )
-        } else {
-            None
-        };
+        let negotiated_timer =
+            if record.kind == IncomingKind::Invite && (200..300).contains(&status) {
+                apply_session_timer_response(
+                    &mut response,
+                    &record.transaction.request(),
+                    &self.config,
+                    call_uas,
+                )
+            } else {
+                None
+            };
 
         if record.kind == IncomingKind::Register {
             let mut contacts: Vec<_> = record

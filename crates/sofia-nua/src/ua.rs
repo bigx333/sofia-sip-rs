@@ -425,8 +425,11 @@ impl Actor {
             return;
         }
         let candidates = std::mem::take(&mut self.reap_candidates);
-        let busy_incoming: std::collections::HashSet<u64> =
-            self.incoming.values().map(|record| record.handle_id).collect();
+        let busy_incoming: std::collections::HashSet<u64> = self
+            .incoming
+            .values()
+            .map(|record| record.handle_id)
+            .collect();
         let busy_outgoing: std::collections::HashSet<u64> = self
             .transactions
             .values()

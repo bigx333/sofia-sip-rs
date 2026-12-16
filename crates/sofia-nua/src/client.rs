@@ -1361,7 +1361,8 @@ impl Actor {
             .and_then(|handle| handle.call.as_ref())
             .is_some_and(|call| call.peer_supports_update);
         let result = if peer_update {
-            self.command_update(handle_id, RequestOptions::default()).await
+            self.command_update(handle_id, RequestOptions::default())
+                .await
         } else {
             self.command_invite(handle_id, RequestOptions::default())
                 .await
