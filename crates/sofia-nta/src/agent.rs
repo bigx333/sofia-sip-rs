@@ -399,8 +399,13 @@ impl NtaAgent {
             .contacts()
             .first()
             .map(|contact| contact.url.clone());
-        if !record_routes.is_empty() || target.is_some() {
+        if !record_routes.is_empty() {
             leg.client_route(&record_routes, target);
+        } else if let Some(contact) = response.contacts().first() {
+            // A response without Record-Route can refresh the remote target,
+            // but its absence must not erase an already established dialog
+            // route set and strand the proxies in that path.
+            leg.set_remote_target(contact);
         }
         self.insert_leg(leg.clone());
         Ok(leg)

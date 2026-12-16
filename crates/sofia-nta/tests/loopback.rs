@@ -5,7 +5,9 @@ use std::time::Duration;
 use bytes::Bytes;
 
 use sofia_nta::{IncomingHandle, Leg, NtaAgent, NtaConfig, NtaEvent, OutgoingEvent};
-use sofia_sip::{Addr, CSeq, CallId, Contact, MaxForwards, SipHeaderValue, SipMessage, SipMethod};
+use sofia_sip::{
+    Addr, CSeq, CallId, Contact, MaxForwards, NameAddr, SipHeaderValue, SipMessage, SipMethod,
+};
 use sofia_sresolv::{Header, Packet, RData, RecordType, ResourceRecord, SresConfig, SresResolver};
 use sofia_tport::{SelfSignedTlsIdentity, TpName, TransportProtocol};
 use tokio::net::UdpSocket;
@@ -1258,6 +1260,51 @@ async fn reliable_provisional_response_is_acked_by_prack() {
     assert!(
         bye.cseq().unwrap().sequence > prack_cseq,
         "first confirmed-dialog BYE must use a fresh CSeq"
+    );
+
+    server.shutdown().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contact_refresh_without_record_route_preserves_route_set() {
+    let (server, server_addr) = udp_agent().await;
+    let (client, _) = udp_agent().await;
+    let uri = format!("sip:bob@{server_addr};transport=udp");
+    let outgoing = client
+        .send_request(request(SipMethod::Invite, uri, "route-refresh", 1))
+        .await
+        .unwrap();
+    let (incoming, _) = next_incoming(&server).await;
+    let tag = incoming.to_tag();
+
+    let mut ringing =
+        sofia_nta::stateless::build_response(&incoming.request(), 180, None, None, Some(&tag))
+            .unwrap();
+    ringing.set_typed_header(
+        "Record-Route",
+        SipHeaderValue::RecordRoute(vec![NameAddr::parse(b"<sip:proxy.example;lr>").unwrap()]),
+    );
+    incoming.reply_message(ringing).await.unwrap();
+    let provisional = next_response(&outgoing).await;
+    let early_leg = client.leg_from_outgoing(&outgoing, &provisional).unwrap();
+    assert_eq!(early_leg.route_set().len(), 1);
+
+    let mut ok =
+        sofia_nta::stateless::build_response(&incoming.request(), 200, None, None, Some(&tag))
+            .unwrap();
+    let contacts =
+        Contact::parse_list(format!("<sip:bob@{server_addr};transport=udp>").as_bytes()).unwrap();
+    ok.set_typed_header("Contact", SipHeaderValue::Contact(contacts));
+    incoming.reply_message(ok).await.unwrap();
+    let final_response = next_response(&outgoing).await;
+    let confirmed_leg = client
+        .leg_from_outgoing(&outgoing, &final_response)
+        .unwrap();
+    assert_eq!(
+        confirmed_leg.route_set().len(),
+        1,
+        "Contact refresh without Record-Route must not erase the dialog route set"
     );
 
     server.shutdown().await;
