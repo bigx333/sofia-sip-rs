@@ -876,14 +876,18 @@ impl Actor {
                     new_etag
                 }
             } else {
+                // RFC 3903 assigns SIP-ETag to 2xx responses only. Echoing
+                // the live entity-tag in a 412 would hand the write token
+                // for the publication to any sender; the correct client
+                // recovery is an initial publication without SIP-If-Match.
                 status = 412;
                 reason = "Conditional Request Failed";
-                existing.map(|state| state.etag.clone()).unwrap_or_default()
+                String::new()
             }
         } else if existing.is_some() {
             status = 412;
             reason = "Conditional Request Failed";
-            existing.map(|state| state.etag.clone()).unwrap_or_default()
+            String::new()
         } else if expires == 0 {
             crate::util::unique_token()
         } else {
