@@ -21,7 +21,6 @@ use crate::types::{StatsInner, TransportMessage, TransportStats};
 use crate::TransportProtocol;
 
 struct TlsTransportInner {
-    listener: Option<TcpListener>,
     local_addr: SocketAddr,
     config: TportConfig,
     connections: Connections,
@@ -67,8 +66,10 @@ impl TlsTransport {
         }
         let listener = TcpListener::bind(local_addr).await?;
         let local_addr = listener.local_addr()?;
-        let inner = new_inner(local_addr, Some(listener), config);
-        let accept_task = spawn_accept_loop(&inner);
+        let inner = new_inner(local_addr, config);
+        // The accept task owns the listener outright: aborting it during
+        // shutdown or transport drop releases the port.
+        let accept_task = spawn_accept_loop(listener, &inner);
         *inner.accept_task.lock().await = Some(accept_task);
         start_maintenance(&inner).await;
         Ok(Self { inner })
@@ -90,7 +91,7 @@ impl TlsTransport {
         let server_name = server_name.as_ref().to_owned();
         let probe = TcpStream::connect(target).await?;
         let local_addr = probe.local_addr()?;
-        let inner = new_inner(local_addr, None, config);
+        let inner = new_inner(local_addr, config);
         complete_client_tls_connection(&inner, probe, target, &server_name).await?;
         start_maintenance(&inner).await;
         Ok(Self { inner })
@@ -163,16 +164,23 @@ impl TlsTransport {
         self.inner.connections.lock().await.contains_key(&target)
     }
 
-    /// Closes the listener and all pooled TLS connections.
+    /// Closes the listener and all pooled TLS connections. The listening
+    /// port is released before this call returns.
     pub async fn shutdown(&self) {
         if self.inner.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        if let Some(task) = self.inner.accept_task.lock().await.as_ref() {
+        for task in [
+            self.inner.accept_task.lock().await.take(),
+            self.inner.maintenance_task.lock().await.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             task.abort();
-        }
-        if let Some(task) = self.inner.maintenance_task.lock().await.as_ref() {
-            task.abort();
+            // Awaiting the aborted accept task makes teardown deterministic:
+            // its listener is dropped before shutdown returns.
+            let _ = task.await;
         }
         self.inner.event_tx.lock().await.take();
         close_all_connections(&self.inner.connections).await;
@@ -205,14 +213,23 @@ impl TlsTransport {
     }
 }
 
-fn new_inner(
-    local_addr: SocketAddr,
-    listener: Option<TcpListener>,
-    config: TportConfig,
-) -> Arc<TlsTransportInner> {
+impl Drop for TlsTransportInner {
+    fn drop(&mut self) {
+        // The accept and maintenance tasks hold only weak references to this
+        // struct, so the last transport clone dropping reaches here: cancel
+        // the tasks instead of leaking a bound listener.
+        if let Some(task) = self.accept_task.get_mut().as_ref() {
+            task.abort();
+        }
+        if let Some(task) = self.maintenance_task.get_mut().as_ref() {
+            task.abort();
+        }
+    }
+}
+
+fn new_inner(local_addr: SocketAddr, config: TportConfig) -> Arc<TlsTransportInner> {
     let (event_tx, event_rx) = mpsc::channel(config.channel_capacity.max(1));
     Arc::new(TlsTransportInner {
-        listener,
         local_addr,
         connections: Arc::new(Mutex::new(Default::default())),
         event_tx: Mutex::new(Some(event_tx)),
@@ -309,20 +326,20 @@ async fn complete_accepted_tls_connection(
     register_tls_connection(inner, TlsStream::Server(stream), local_addr, remote_addr).await
 }
 
-fn spawn_accept_loop(inner: &Arc<TlsTransportInner>) -> JoinHandle<()> {
+fn spawn_accept_loop(listener: TcpListener, inner: &Arc<TlsTransportInner>) -> JoinHandle<()> {
     let weak: Weak<TlsTransportInner> = Arc::downgrade(inner);
     tokio::spawn(async move {
         loop {
+            // `accept` is awaited without holding a strong `inner` reference;
+            // otherwise the task itself would keep the transport alive.
+            let accepted = listener.accept().await;
             let Some(inner) = weak.upgrade() else {
                 break;
             };
             if inner.closed.load(Ordering::SeqCst) {
                 break;
             }
-            let Some(listener) = inner.listener.as_ref() else {
-                break;
-            };
-            match listener.accept().await {
+            match accepted {
                 Ok((stream, remote_addr)) => {
                     trace!(%remote_addr, "accepted TCP connection for TLS handshake");
                     // The TLS handshake requires network round-trips. Run it

@@ -19,7 +19,6 @@ use crate::types::{StatsInner, TransportMessage, TransportStats};
 use crate::TransportProtocol;
 
 struct TcpTransportInner {
-    listener: Option<TcpListener>,
     local_addr: SocketAddr,
     config: TportConfig,
     connections: Connections,
@@ -62,8 +61,11 @@ impl TcpTransport {
     pub async fn bind(local_addr: SocketAddr, config: TportConfig) -> Result<Self> {
         let listener = TcpListener::bind(local_addr).await?;
         let local_addr = listener.local_addr()?;
-        let inner = new_inner(local_addr, Some(listener), config);
-        let accept_task = spawn_accept_loop(&inner);
+        let inner = new_inner(local_addr, config);
+        // The accept task owns the listener outright: aborting it during
+        // shutdown or transport drop releases the port instead of leaking a
+        // listener nobody can close.
+        let accept_task = spawn_accept_loop(listener, &inner);
         *inner.accept_task.lock().await = Some(accept_task);
         start_maintenance(&inner).await;
         Ok(Self { inner })
@@ -73,7 +75,7 @@ impl TcpTransport {
     pub async fn connect(target: SocketAddr, config: TportConfig) -> Result<Self> {
         let stream = TcpStream::connect(target).await?;
         let local_addr = stream.local_addr()?;
-        let inner = new_inner(local_addr, None, config);
+        let inner = new_inner(local_addr, config);
         register_tcp_connection(&inner, stream, target).await?;
         start_maintenance(&inner).await;
         Ok(Self { inner })
@@ -129,16 +131,23 @@ impl TcpTransport {
         self.inner.connections.lock().await.contains_key(&target)
     }
 
-    /// Closes the listener and all pooled connections.
+    /// Closes the listener and all pooled connections. The listening port is
+    /// released before this call returns.
     pub async fn shutdown(&self) {
         if self.inner.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        if let Some(task) = self.inner.accept_task.lock().await.as_ref() {
+        for task in [
+            self.inner.accept_task.lock().await.take(),
+            self.inner.maintenance_task.lock().await.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             task.abort();
-        }
-        if let Some(task) = self.inner.maintenance_task.lock().await.as_ref() {
-            task.abort();
+            // Awaiting the aborted accept task makes teardown deterministic:
+            // its listener is dropped before shutdown returns.
+            let _ = task.await;
         }
         self.inner.event_tx.lock().await.take();
         close_all_connections(&self.inner.connections).await;
@@ -167,14 +176,23 @@ impl TcpTransport {
     }
 }
 
-fn new_inner(
-    local_addr: SocketAddr,
-    listener: Option<TcpListener>,
-    config: TportConfig,
-) -> Arc<TcpTransportInner> {
+impl Drop for TcpTransportInner {
+    fn drop(&mut self) {
+        // The accept and maintenance tasks hold only weak references to this
+        // struct, so the last transport clone dropping reaches here: cancel
+        // the tasks instead of leaking a bound listener.
+        if let Some(task) = self.accept_task.get_mut().as_ref() {
+            task.abort();
+        }
+        if let Some(task) = self.maintenance_task.get_mut().as_ref() {
+            task.abort();
+        }
+    }
+}
+
+fn new_inner(local_addr: SocketAddr, config: TportConfig) -> Arc<TcpTransportInner> {
     let (event_tx, event_rx) = mpsc::channel(config.channel_capacity.max(1));
     Arc::new(TcpTransportInner {
-        listener,
         local_addr,
         connections: Arc::new(Mutex::new(Default::default())),
         event_tx: Mutex::new(Some(event_tx)),
@@ -243,20 +261,20 @@ async fn close_connection(
     crate::stream::close_connection_entry(&inner.connections, target, connection).await;
 }
 
-fn spawn_accept_loop(inner: &Arc<TcpTransportInner>) -> JoinHandle<()> {
+fn spawn_accept_loop(listener: TcpListener, inner: &Arc<TcpTransportInner>) -> JoinHandle<()> {
     let weak: Weak<TcpTransportInner> = Arc::downgrade(inner);
     tokio::spawn(async move {
         loop {
+            // `accept` is awaited without holding a strong `inner` reference;
+            // otherwise the task itself would keep the transport alive.
+            let accepted = listener.accept().await;
             let Some(inner) = weak.upgrade() else {
                 break;
             };
             if inner.closed.load(Ordering::SeqCst) {
                 break;
             }
-            let Some(listener) = inner.listener.as_ref() else {
-                break;
-            };
-            match listener.accept().await {
+            match accepted {
                 Ok((stream, remote_addr)) => {
                     trace!(%remote_addr, "accepted TCP connection");
                     if let Err(error) = register_tcp_connection(&inner, stream, remote_addr).await {

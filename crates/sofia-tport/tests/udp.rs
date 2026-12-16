@@ -3,11 +3,13 @@
 
 mod common;
 
+use std::time::Duration;
+
 use sofia_msg::MessageParser;
 use sofia_stun::StunMessage;
 use sofia_tport::{TportConfig, TportError, UdpEvent, UdpTransport};
 use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use common::{loopback, sip_invite, sip_ok, TEST_TIMEOUT};
 
@@ -232,4 +234,48 @@ async fn udp_send_after_shutdown_fails() {
         .await
         .expect_err("send after shutdown should fail");
     assert!(matches!(error, TportError::Closed));
+}
+
+#[tokio::test]
+async fn udp_shutdown_releases_socket_port() {
+    let transport = UdpTransport::bind(loopback(), TportConfig::default())
+        .await
+        .unwrap();
+    let address = transport.local_addr();
+    transport.shutdown().await;
+
+    // Shutdown awaits teardown of the receive task, so rebinding the same
+    // address succeeds immediately.
+    let rebound = UdpTransport::bind(address, TportConfig::default())
+        .await
+        .expect("socket port not released by shutdown");
+    assert_eq!(rebound.local_addr(), address);
+    rebound.shutdown().await;
+}
+
+#[tokio::test]
+async fn udp_drop_without_shutdown_releases_socket() {
+    let address = {
+        let transport = UdpTransport::bind(loopback(), TportConfig::default())
+            .await
+            .unwrap();
+        let address = transport.local_addr();
+        drop(transport);
+        address
+    };
+
+    // Aborting the receive task is scheduler-driven; poll briefly for the
+    // port to become bindable instead of leaking the socket forever.
+    let mut rebound = None;
+    for _ in 0..50 {
+        match UdpTransport::bind(address, TportConfig::default()).await {
+            Ok(transport) => {
+                rebound = Some(transport);
+                break;
+            }
+            Err(_) => sleep(Duration::from_millis(20)).await,
+        }
+    }
+    let rebound = rebound.expect("socket port leaked after transport drop");
+    rebound.shutdown().await;
 }

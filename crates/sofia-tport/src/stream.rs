@@ -42,6 +42,17 @@ impl std::fmt::Debug for StreamConnection {
     }
 }
 
+impl Drop for StreamConnection {
+    fn drop(&mut self) {
+        // Dropping a pooled connection (transport shutdown, connection-map
+        // teardown, or transport drop) must not detach the reader task with
+        // the socket still open: abort it so the stream is closed promptly.
+        if let Some(task) = self.reader_task.get_mut().as_ref() {
+            task.abort();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct StreamReaderContext {
     pub(crate) protocol: TransportProtocol,

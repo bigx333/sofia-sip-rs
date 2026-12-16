@@ -351,3 +351,47 @@ async fn tcp_oversized_incomplete_message_drops_connection() {
 
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn tcp_shutdown_releases_listener_port() {
+    let server = TcpTransport::bind(loopback(), TportConfig::default())
+        .await
+        .unwrap();
+    let address = server.local_addr();
+    server.shutdown().await;
+
+    // Shutdown awaits teardown of the accept task, so rebinding the same
+    // address succeeds immediately.
+    let rebound = TcpTransport::bind(address, TportConfig::default())
+        .await
+        .expect("listener port not released by shutdown");
+    assert_eq!(rebound.local_addr(), address);
+    rebound.shutdown().await;
+}
+
+#[tokio::test]
+async fn tcp_drop_without_shutdown_releases_listener() {
+    let address = {
+        let server = TcpTransport::bind(loopback(), TportConfig::default())
+            .await
+            .unwrap();
+        let address = server.local_addr();
+        drop(server);
+        address
+    };
+
+    // Aborting the accept task is scheduler-driven; poll briefly for the
+    // port to become bindable instead of leaking the listener forever.
+    let mut rebound = None;
+    for _ in 0..50 {
+        match TcpTransport::bind(address, TportConfig::default()).await {
+            Ok(transport) => {
+                rebound = Some(transport);
+                break;
+            }
+            Err(_) => sleep(Duration::from_millis(20)).await,
+        }
+    }
+    let rebound = rebound.expect("listener port leaked after transport drop");
+    rebound.shutdown().await;
+}

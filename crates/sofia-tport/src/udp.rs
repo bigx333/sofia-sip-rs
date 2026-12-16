@@ -51,7 +51,10 @@ impl UdpEvent {
 }
 
 struct UdpTransportInner {
-    socket: UdpSocket,
+    /// The shared socket. Shutdown vacates the slot so the port is released
+    /// even while transport clones survive; `send_to` clones the `Arc` out
+    /// under a plain mutex because the critical section never awaits.
+    socket: std::sync::Mutex<Option<Arc<UdpSocket>>>,
     local_addr: SocketAddr,
     config: TportConfig,
     event_rx: Mutex<mpsc::Receiver<UdpEvent>>,
@@ -87,14 +90,14 @@ impl std::fmt::Debug for UdpTransport {
 impl UdpTransport {
     /// Binds a UDP socket and starts its receive task.
     pub async fn bind(local_addr: SocketAddr, config: TportConfig) -> Result<Self> {
-        let socket = UdpSocket::bind(local_addr).await?;
+        let socket = Arc::new(UdpSocket::bind(local_addr).await?);
         let local_addr = socket.local_addr()?;
         // The receive task owns the only sender. Aborting it during shutdown
         // drops the sender, which closes the channel and terminates pending
         // `recv()` calls with `None`.
         let (event_tx, event_rx) = mpsc::channel(config.channel_capacity.max(1));
         let inner = Arc::new(UdpTransportInner {
-            socket,
+            socket: std::sync::Mutex::new(Some(socket)),
             local_addr,
             config,
             event_rx: Mutex::new(event_rx),
@@ -156,7 +159,14 @@ impl UdpTransport {
                 max: self.inner.config.mtu,
             });
         }
-        match self.inner.socket.send_to(bytes, target).await {
+        let socket = self
+            .inner
+            .socket
+            .lock()
+            .expect("UDP socket lock poisoned")
+            .clone()
+            .ok_or(TportError::Closed)?;
+        match socket.send_to(bytes, target).await {
             Ok(sent) if sent == bytes.len() => {
                 self.inner.stats.record_sent_message(bytes.len());
                 trace!(%target, bytes = sent, "sent UDP datagram");
@@ -196,14 +206,26 @@ impl UdpTransport {
         }
     }
 
-    /// Gracefully stops the receive task and closes the transport.
+    /// Gracefully stops the receive task and closes the transport. The
+    /// socket is released before this call returns.
     pub async fn shutdown(&self) {
         if self.inner.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        if let Some(task) = self.inner.read_task.lock().await.as_ref() {
+        let task = self.inner.read_task.lock().await.take();
+        if let Some(task) = task {
             task.abort();
+            // Awaiting the aborted task makes teardown deterministic: the
+            // task's socket reference is gone before shutdown returns.
+            let _ = task.await;
         }
+        // Vacating the slot drops the last socket reference: the port is
+        // released even while transport clones outlive shutdown.
+        self.inner
+            .socket
+            .lock()
+            .expect("UDP socket lock poisoned")
+            .take();
         debug!(local = %self.inner.local_addr, "UDP transport shut down");
     }
 
@@ -214,21 +236,42 @@ impl UdpTransport {
     }
 }
 
+impl Drop for UdpTransportInner {
+    fn drop(&mut self) {
+        // The receive task holds only a weak reference to this struct, so the
+        // last transport clone dropping reaches here: cancel the receive task
+        // instead of leaking a bound socket nobody can shut down.
+        if let Some(task) = self.read_task.get_mut().as_ref() {
+            task.abort();
+        }
+    }
+}
+
 fn spawn_udp_read_loop(
     inner: &Arc<UdpTransportInner>,
     event_tx: mpsc::Sender<UdpEvent>,
 ) -> JoinHandle<()> {
     let weak: Weak<UdpTransportInner> = Arc::downgrade(inner);
+    let socket = inner
+        .socket
+        .lock()
+        .expect("UDP socket lock poisoned")
+        .clone()
+        .expect("read task spawned before the socket slot is vacated");
     tokio::spawn(async move {
         let mut buffer = vec![0_u8; 65_535];
         loop {
+            // The socket is awaited without holding a strong `inner`
+            // reference; otherwise the task itself would keep the transport
+            // (and its port) alive forever.
+            let received = socket.recv_from(&mut buffer).await;
             let Some(inner) = weak.upgrade() else {
                 break;
             };
             if inner.closed.load(Ordering::SeqCst) {
                 break;
             }
-            match inner.socket.recv_from(&mut buffer).await {
+            match received {
                 Ok((read, remote_addr)) => {
                     if read <= 1 {
                         trace!(%remote_addr, bytes = read, "discarding UDP runt datagram");
