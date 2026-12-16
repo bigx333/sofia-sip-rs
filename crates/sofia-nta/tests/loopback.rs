@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -1866,6 +1866,49 @@ async fn rfc3263_naptr_srv_a_resolution_reaches_udp_server() {
     let (incoming, _) = next_incoming(&server).await;
     incoming.reply(200, None).await.unwrap();
     assert_eq!(status(&next_response(&outgoing).await), 200);
+    server.shutdown().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ipv4_only_agent_skips_ipv6_answers_and_uses_ipv4() {
+    let (server, server_addr) = udp_agent().await;
+    let host = "family.example.test";
+    let mut records = HashMap::new();
+    records.insert(
+        (canonical_dns_name(host), RecordType::Aaaa),
+        vec![RData::Aaaa(Ipv6Addr::LOCALHOST)],
+    );
+    records.insert(
+        (canonical_dns_name(host), RecordType::A),
+        vec![RData::A(Ipv4Addr::LOCALHOST)],
+    );
+    let dns_addr = spawn_dns_server(records).await;
+    let dns_config = SresConfig::builder()
+        .nameserver(dns_addr)
+        .timeout(Duration::from_millis(40))
+        .attempts(2)
+        .build();
+    let resolver = SresResolver::new(dns_config).unwrap();
+    let client = NtaAgent::with_resolver(test_config(), resolver);
+    client
+        .bind_tport(&TpName::new(TransportProtocol::Udp, "127.0.0.1", Some(0)))
+        .await
+        .unwrap();
+
+    let outgoing = client
+        .send_request(request(
+            SipMethod::Options,
+            format!("sip:service@{host}:{};transport=udp", server_addr.port()),
+            "ipv4-filter",
+            1,
+        ))
+        .await
+        .unwrap();
+    let (incoming, _) = next_incoming(&server).await;
+    incoming.reply(200, None).await.unwrap();
+    assert_eq!(status(&next_response(&outgoing).await), 200);
+
     server.shutdown().await;
     client.shutdown().await;
 }

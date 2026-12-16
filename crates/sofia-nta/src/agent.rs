@@ -1037,15 +1037,17 @@ impl NtaAgent {
             .or_else(|| request.request_line().map(|line| line.uri.clone()))
             .ok_or_else(|| NtaError::InvalidMessage("missing routing URI".to_owned()))?;
         let mut targets = self.resolve_url_targets(&uri).await?;
-        let bound_protocols: HashSet<_> = self
+        let bound_transports: HashSet<_> = self
             .core
             .tports
             .handles()
             .await
             .into_iter()
-            .map(|handle| handle.protocol())
+            .map(|handle| (handle.protocol(), handle.local_addr().is_ipv4()))
             .collect();
-        targets.retain(|target| bound_protocols.contains(&target.protocol));
+        targets.retain(|target| {
+            bound_transports.contains(&(target.protocol, target.address.is_ipv4()))
+        });
         if targets.is_empty() {
             return Err(NtaError::NoUsableTarget);
         }
