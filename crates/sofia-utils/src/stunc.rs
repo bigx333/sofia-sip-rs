@@ -336,7 +336,7 @@ pub async fn start_local_server(
             "stunc (sofia-sip-rs {})",
             env!("CARGO_PKG_VERSION")
         ))
-        .honor_response_address(true);
+        .honor_response_address(ip.is_loopback());
     let server = StunMiniServer::bind_with_config(bind_address, config).await?;
     let local_address = server.local_addr()?;
 
