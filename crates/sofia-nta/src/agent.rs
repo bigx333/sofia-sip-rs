@@ -1057,16 +1057,28 @@ impl NtaAgent {
             .or_else(|| request.request_line().map(|line| line.uri.clone()))
             .ok_or_else(|| NtaError::InvalidMessage("missing routing URI".to_owned()))?;
         let mut targets = self.resolve_url_targets(&uri).await?;
-        let bound_transports: HashSet<_> = self
-            .core
-            .tports
-            .handles()
-            .await
-            .into_iter()
+        let handles = self.core.tports.handles().await;
+        let bound_datagrams: HashSet<_> = handles
+            .iter()
+            .filter(|handle| handle.protocol().is_datagram())
             .map(|handle| (handle.protocol(), handle.local_addr().is_ipv4()))
             .collect();
+        let bound_streams: HashSet<_> = handles
+            .iter()
+            .filter(|handle| !handle.protocol().is_datagram())
+            .map(|handle| handle.protocol())
+            .collect();
         targets.retain(|target| {
-            bound_transports.contains(&(target.protocol, target.address.is_ipv4()))
+            if target.protocol.is_datagram() {
+                // UDP sends from the bound socket itself, so an IPv4 socket
+                // genuinely cannot reach an IPv6 target.
+                bound_datagrams.contains(&(target.protocol, target.address.is_ipv4()))
+            } else {
+                // Stream transports create a separate outbound connection.
+                // The listening socket's address family does not constrain
+                // which families that outbound connection may use.
+                bound_streams.contains(&target.protocol)
+            }
         });
         if targets.is_empty() {
             return Err(NtaError::NoUsableTarget);
@@ -1134,7 +1146,8 @@ impl NtaAgent {
             .into_iter()
             .find(|handle| {
                 handle.protocol() == target.protocol
-                    && handle.local_addr().is_ipv4() == target.address.is_ipv4()
+                    && (!target.protocol.is_datagram()
+                        || handle.local_addr().is_ipv4() == target.address.is_ipv4())
             })
             .ok_or(NtaError::NoUsableTarget)?;
         let local = handle.local_addr();

@@ -2006,6 +2006,93 @@ async fn ipv4_only_agent_skips_ipv6_answers_and_uses_ipv4() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_failover_can_use_ipv6_backup_with_ipv4_listener() {
+    let (bad_server, bad_addr) = tcp_agent().await;
+    let good_server = NtaAgent::new(test_config()).unwrap();
+    let good_bind = good_server
+        .bind_tport(&TpName::new(TransportProtocol::Tcp, "[::1]", Some(0)))
+        .await;
+    let Ok(good_handle) = good_bind else {
+        bad_server.shutdown().await;
+        good_server.shutdown().await;
+        return;
+    };
+    let good_addr = good_handle.local_addr();
+
+    let mut records = HashMap::new();
+    records.insert(
+        (canonical_dns_name("example.test"), RecordType::Naptr),
+        vec![RData::Naptr {
+            order: 10,
+            preference: 10,
+            flags: "S".to_owned(),
+            services: "SIP+D2T".to_owned(),
+            regexp: String::new(),
+            replacement: canonical_dns_name("_sip._tcp.example.test"),
+        }],
+    );
+    records.insert(
+        (
+            canonical_dns_name("_sip._tcp.example.test"),
+            RecordType::Srv,
+        ),
+        vec![
+            RData::Srv {
+                priority: 1,
+                weight: 1,
+                port: bad_addr.port(),
+                target: canonical_dns_name("bad.example.test"),
+            },
+            RData::Srv {
+                priority: 2,
+                weight: 1,
+                port: good_addr.port(),
+                target: canonical_dns_name("good.example.test"),
+            },
+        ],
+    );
+    records.insert(
+        (canonical_dns_name("bad.example.test"), RecordType::A),
+        vec![RData::A(Ipv4Addr::LOCALHOST)],
+    );
+    records.insert(
+        (canonical_dns_name("good.example.test"), RecordType::Aaaa),
+        vec![RData::Aaaa(Ipv6Addr::LOCALHOST)],
+    );
+    let dns_addr = spawn_dns_server(records).await;
+    let dns_config = SresConfig::builder()
+        .nameserver(dns_addr)
+        .timeout(Duration::from_millis(40))
+        .attempts(2)
+        .build();
+    let resolver = SresResolver::new(dns_config).unwrap();
+    let client = NtaAgent::with_resolver(test_config(), resolver);
+    client
+        .bind_tport(&TpName::new(TransportProtocol::Tcp, "127.0.0.1", Some(0)))
+        .await
+        .unwrap();
+
+    let outgoing = client
+        .send_request(request(
+            SipMethod::Options,
+            "sip:service@example.test".to_owned(),
+            "tcp-family-failover",
+            1,
+        ))
+        .await
+        .unwrap();
+    let (bad_incoming, _) = next_incoming(&bad_server).await;
+    bad_incoming.reply(503, None).await.unwrap();
+    let (good_incoming, _) = next_incoming(&good_server).await;
+    good_incoming.reply(200, None).await.unwrap();
+    assert_eq!(status(&next_response(&outgoing).await), 200);
+
+    bad_server.shutdown().await;
+    good_server.shutdown().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rfc3263_transport_error_failover_uses_next_naptr_target() {
     let (server, server_addr) = udp_agent().await;
     let closed_tcp = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
