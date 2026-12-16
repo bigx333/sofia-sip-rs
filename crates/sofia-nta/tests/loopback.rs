@@ -1273,7 +1273,7 @@ async fn send_ack_reuses_registered_dialog_route_set() {
     let (proxy, proxy_addr) = agent_with_config(TransportProtocol::Udp, proxy_config).await;
     let (client, _) = udp_agent().await;
 
-    let target = format!("sip:bob@192.0.2.1;transport=udp");
+    let target = "sip:bob@192.0.2.1;transport=udp".to_owned();
     let leg = Leg::new_dialog(
         addr("<sip:alice@example.com>;tag=local"),
         addr("<sip:bob@example.com>;tag=remote"),
