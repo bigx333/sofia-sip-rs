@@ -1,7 +1,7 @@
 //! Core logic for the `stunc` STUN client command.
 
 use std::fmt::Write as _;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use clap::Parser;
@@ -269,15 +269,41 @@ pub fn format_lifetime(discovery: &StunDiscovery) -> String {
     }
 }
 
-async fn create_client(args: &StuncArgs) -> Result<StunClient, StuncError> {
-    Ok(StunClient::bind_with_config(local_bind_endpoint(args)?, client_config(args)).await?)
+fn has_explicit_local_address(args: &StuncArgs) -> bool {
+    args.bind_address.is_some()
+        || args
+            .bind
+            .as_ref()
+            .and_then(|value| value.as_deref())
+            .is_some_and(|value| !value.is_empty())
+}
+
+fn local_bind_endpoint_for_server(
+    args: &StuncArgs,
+    server: SocketAddr,
+) -> Result<SocketAddr, StuncError> {
+    let mut endpoint = local_bind_endpoint(args)?;
+    if !has_explicit_local_address(args) && endpoint.ip().is_unspecified() {
+        match server.ip() {
+            IpAddr::V4(_) => {}
+            IpAddr::V6(_) => endpoint.set_ip(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+        }
+    }
+    Ok(endpoint)
+}
+
+async fn create_client(args: &StuncArgs, server: SocketAddr) -> Result<StunClient, StuncError> {
+    Ok(
+        StunClient::bind_with_config(local_bind_endpoint_for_server(args, server)?, client_config(args))
+            .await?,
+    )
 }
 
 async fn execute_against_server(
     args: &StuncArgs,
     server: SocketAddr,
 ) -> Result<StuncOutput, StuncError> {
-    let client = create_client(args).await?;
+    let client = create_client(args, server).await?;
     let mut stdout = String::new();
     let explicit_binding = args.binding_requested();
     let binding = explicit_binding || args.no_operation_selected();
@@ -421,6 +447,22 @@ mod tests {
         let parsed = args(&["stunc", "--bind=127.0.0.1:4567", "127.0.0.1"]);
         assert_eq!(
             local_bind_endpoint(&parsed).unwrap(),
+            "127.0.0.1:4567".parse().unwrap()
+        );
+    }
+
+    #[test]
+    fn default_local_bind_follows_server_address_family() {
+        let parsed = args(&["stunc", "--bind", "[::1]"]);
+        let server = "[::1]:3478".parse().unwrap();
+        assert_eq!(
+            local_bind_endpoint_for_server(&parsed, server).unwrap(),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
+        );
+
+        let explicit = args(&["stunc", "--bind=127.0.0.1:4567", "[::1]"]);
+        assert_eq!(
+            local_bind_endpoint_for_server(&explicit, server).unwrap(),
             "127.0.0.1:4567".parse().unwrap()
         );
     }
