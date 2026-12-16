@@ -198,6 +198,20 @@ fn response_qop_must_be_one_of_the_server_offered_options() {
     let mut downgraded = request.clone();
     replace_sip_authorization(&mut downgraded, response.to_msg_auth(), false);
     assert_eq!(module.check_sip_at(&downgraded, false, NOW).status, 400);
+
+    // Omitting qop entirely is also a downgrade when the challenge offered
+    // qop, even if the legacy RFC 2069 digest itself is mathematically valid.
+    let mut legacy =
+        auth_digest_response_from_msg_auth(&sip_authorization(&request, false)).unwrap();
+    legacy.qop = None;
+    legacy.cnonce = None;
+    legacy.nc = None;
+    let sessionkey = auth_digest_sessionkey(&legacy, "secret").unwrap();
+    legacy.response =
+        Some(auth_digest_response(&legacy, sessionkey, "REGISTER", &request.body).unwrap());
+    let mut legacy_request = request.clone();
+    replace_sip_authorization(&mut legacy_request, legacy.to_msg_auth(), false);
+    assert_eq!(module.check_sip_at(&legacy_request, false, NOW).status, 400);
 }
 
 #[test]

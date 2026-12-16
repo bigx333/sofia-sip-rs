@@ -883,6 +883,11 @@ impl AuthModule {
             if !self.qop_options.contains(&qop) {
                 return Self::bad_request("Authorization has invalid qop");
             }
+        } else if !self.qop_options.is_empty() {
+            // A server that offers qop has opted out of legacy RFC 2069
+            // operation. Otherwise a client could bypass auth-int entity
+            // protection and nonce-count replay validation by omitting qop.
+            return Self::bad_request("Authorization has invalid qop");
         }
         if response.response.as_deref().is_some_and(|value| {
             value.len() != response.algorithm.hex_len()
