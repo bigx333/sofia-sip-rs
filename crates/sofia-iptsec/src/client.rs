@@ -273,6 +273,18 @@ impl AuthClient {
         updated
     }
 
+    fn add_challenge_or_skip_unsupported(
+        &mut self,
+        challenge: &MsgAuth,
+        proxy: bool,
+    ) -> Result<bool> {
+        match self.add_challenge(challenge, proxy) {
+            Ok(updated) => Ok(updated),
+            Err(IptsecError::UnsupportedAlgorithm(_) | IptsecError::UnsupportedQop(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Reads all server and proxy challenges from a SIP response.
     pub fn add_sip_challenges(&mut self, response: &SipMessage) -> Result<usize> {
         let mut updated = 0;
@@ -282,7 +294,7 @@ impl AuthClient {
                 SipHeaderValue::ProxyAuthenticate(auth) => (auth, true),
                 _ => continue,
             };
-            updated += usize::from(self.add_challenge(auth, proxy)?);
+            updated += usize::from(self.add_challenge_or_skip_unsupported(auth, proxy)?);
         }
         Ok(updated)
     }
@@ -296,7 +308,7 @@ impl AuthClient {
                 HttpHeader::ProxyAuthenticate(auth) => (auth, true),
                 _ => continue,
             };
-            updated += usize::from(self.add_challenge(auth, proxy)?);
+            updated += usize::from(self.add_challenge_or_skip_unsupported(auth, proxy)?);
         }
         Ok(updated)
     }

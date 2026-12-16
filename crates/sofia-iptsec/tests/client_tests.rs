@@ -209,6 +209,26 @@ fn credentials_debug_redacts_password() {
 }
 
 #[test]
+fn unsupported_challenge_algorithms_do_not_hide_supported_alternatives() {
+    let response = SipMessage::parse(
+        b"SIP/2.0 401 Unauthorized\r\n\
+          WWW-Authenticate: Digest realm=\"example\",nonce=\"unsupported\",algorithm=SHA-512\r\n\
+          WWW-Authenticate: Basic realm=\"example\"\r\n\
+          Content-Length:0\r\n\
+          \r\n",
+    )
+    .unwrap();
+    let mut client = AuthClient::new();
+    assert_eq!(client.add_sip_challenges(&response).unwrap(), 1);
+    client.add_credentials(AuthCredentials::new("Basic", "example", "user", "pass"));
+
+    let mut request = SipMessage::request_str(SipMethod::Register, "sip:example").unwrap();
+    assert!(client.authenticate_sip(&mut request).unwrap());
+    let authorization = sip_authorization(&request, false);
+    assert!(authorization.scheme.eq_ignore_ascii_case(b"Basic"));
+}
+
+#[test]
 fn alternative_schemes_in_same_realm_use_the_credentialed_scheme() {
     let mut client = AuthClient::new();
     assert!(client
