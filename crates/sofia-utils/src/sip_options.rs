@@ -8,6 +8,7 @@ use sofia_sip_ua::nta::{NtaAgent, NtaConfig, NtaError, OutgoingEvent};
 use sofia_sip_ua::sip::{
     Addr, Contact, MaxForwards, NameAddr, SipHeader, SipHeaderValue, SipMessage, SipMethod,
 };
+use sofia_sip_ua::sresolv::{SipResolutionOptions, SipTransport, SresResolver, SresSipResolver};
 use sofia_sip_ua::tport::{
     webpki_client_config, SelfSignedTlsIdentity, TpName, TportError, TransportProtocol,
 };
@@ -256,6 +257,56 @@ pub fn bind_transport_names(bind: &str) -> Result<Vec<TpName>, SipOptionsError> 
     Ok(names)
 }
 
+async fn first_udp_target_is_ipv4(resolver: &SresResolver, url: &Url) -> Option<bool> {
+    let target = crate::sip_dig::target_from_url(url).ok()?;
+    let resolver = SresSipResolver::new(resolver.clone());
+    let resolved = resolver
+        .resolve_target_with_options(&target, &SipResolutionOptions::default())
+        .await
+        .ok()?;
+    resolved
+        .iter()
+        .find(|target| target.transport == SipTransport::Udp)
+        .map(|target| target.address.is_ipv4())
+}
+
+async fn narrow_generated_udp_wildcards(
+    names: &mut Vec<TpName>,
+    resolver: &SresResolver,
+    target: &Url,
+    proxy: Option<&Url>,
+) {
+    let has_ipv4_udp = names
+        .iter()
+        .any(|name| name.protocol == TransportProtocol::Udp && name.host == "*");
+    let has_ipv6_udp = names
+        .iter()
+        .any(|name| name.protocol == TransportProtocol::Udp && name.host == "::");
+    if !has_ipv4_udp || !has_ipv6_udp {
+        return;
+    }
+
+    // The transport manager selects a UDP socket only by protocol, so having
+    // both wildcard families bound makes each send a coin toss. Resolve the
+    // routing URI once up front and keep the wildcard family of the first UDP
+    // target. Stream listeners do not need this treatment: their outbound
+    // connection is not constrained by the listener's address family.
+    let Some(prefer_ipv4) = first_udp_target_is_ipv4(resolver, proxy.unwrap_or(target)).await
+    else {
+        return;
+    };
+    names.retain(|name| {
+        if name.protocol != TransportProtocol::Udp {
+            return true;
+        }
+        match name.host.as_str() {
+            "*" => prefer_ipv4,
+            "::" => !prefer_ipv4,
+            _ => true,
+        }
+    });
+}
+
 fn contains_header_body_separator(extra: &[u8]) -> bool {
     // The synthetic request line already ends in CRLF, so a fragment that
     // starts with a line ending is a zero-header blank line across that
@@ -459,7 +510,9 @@ pub async fn execute(request: &OptionsRequest) -> Result<SipOptionsOutput, SipOp
         validate_proxy_for_target(&target_url, proxy_url)?;
     }
 
-    let bind_names = bind_transport_names(&request.bind)?;
+    let resolver = SresResolver::system().map_err(NtaError::from)?;
+    let mut bind_names = bind_transport_names(&request.bind)?;
+    narrow_generated_udp_wildcards(&mut bind_names, &resolver, &target_url, proxy.as_ref()).await;
     let mut config = NtaConfig {
         default_proxy: proxy,
         ..NtaConfig::default()
@@ -480,7 +533,7 @@ pub async fn execute(request: &OptionsRequest) -> Result<SipOptionsOutput, SipOp
             .with_tls_client_config(webpki_client_config(Vec::new()));
     }
 
-    let agent = NtaAgent::new(config)?;
+    let agent = NtaAgent::with_resolver(config, resolver);
     let execution = async {
         for name in &bind_names {
             match agent.bind_tport(name).await {
@@ -532,6 +585,26 @@ mod tests {
         );
         assert_eq!(names[0].host, "*");
         assert_eq!(names[1].host, "::");
+    }
+
+    #[tokio::test]
+    async fn generated_udp_wildcards_follow_numeric_target_family() {
+        let resolver = SresResolver::system().unwrap();
+        for (target, expected_host, unexpected_host) in [
+            ("sip:service@127.0.0.1;transport=udp", "*", "::"),
+            ("sip:service@[::1];transport=udp", "::", "*"),
+        ] {
+            let mut names = bind_transport_names(DEFAULT_BIND).unwrap();
+            let target = Url::parse(target).unwrap();
+            narrow_generated_udp_wildcards(&mut names, &resolver, &target, None).await;
+            let udp_hosts = names
+                .iter()
+                .filter(|name| name.protocol == TransportProtocol::Udp)
+                .map(|name| name.host.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(udp_hosts, vec![expected_host]);
+            assert!(!udp_hosts.contains(&unexpected_host));
+        }
     }
 
     #[test]
