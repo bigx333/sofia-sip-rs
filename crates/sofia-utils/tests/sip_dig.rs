@@ -63,11 +63,13 @@ fn answers_for(question_name: &str, qtype: RecordType) -> Vec<ResourceRecord> {
                 target: "loopback.dig.test.".to_owned(),
             },
         )],
-        (RecordType::A, "loopback.dig.test.") => vec![ResourceRecord::new(
-            "loopback.dig.test.",
-            60,
-            RData::A(Ipv4Addr::LOCALHOST),
-        )],
+        (RecordType::A, "loopback.dig.test.") | (RecordType::A, "directonly.dig.test.") => {
+            vec![ResourceRecord::new(
+                question_name.to_ascii_lowercase(),
+                60,
+                RData::A(Ipv4Addr::LOCALHOST),
+            )]
+        }
         _ => Vec::new(),
     }
 }
@@ -172,6 +174,50 @@ async fn srv_flag_skips_naptr_but_still_resolves_srv_targets() {
         "stdout: {text}"
     );
     assert!(!text.contains("IN NAPTR"), "stdout: {text}");
+}
+
+#[test]
+fn tls_only_numeric_target_uses_tls_port() {
+    let output = run_sip_dig_sync(&["--tls", "sip:127.0.0.1"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "\t1 1.000 tls 5061 127.0.0.1\n");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tls_only_hostname_falls_back_to_direct_tls_address() {
+    let (dns, dns_task) = spawn_mock_dns().await;
+    let args = vec![
+        "--dns".to_owned(),
+        dns.to_string(),
+        "--tls".to_owned(),
+        "sip:directonly.dig.test".to_owned(),
+    ];
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), run_sip_dig(&args))
+        .await
+        .expect("sip-dig timed out");
+    dns_task.abort();
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "\t1 1.000 tls 5061 127.0.0.1\n");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn incompatible_naptr_answer_suppresses_direct_tls_fallback() {
+    let (dns, dns_task) = spawn_mock_dns().await;
+    let args = vec![
+        "--dns".to_owned(),
+        dns.to_string(),
+        "--tls".to_owned(),
+        "sip:dig.test".to_owned(),
+    ];
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), run_sip_dig(&args))
+        .await
+        .expect("sip-dig timed out");
+    dns_task.abort();
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("sip:dig.test: not found"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

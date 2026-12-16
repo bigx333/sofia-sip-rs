@@ -402,6 +402,163 @@ fn resolution_options(options: &SipDigOptions) -> SipResolutionOptions {
     resolution
 }
 
+fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
+    value
+        .get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+}
+
+fn service_is_sip_naptr(service: &str) -> bool {
+    starts_with_ignore_ascii_case(service, "SIP+")
+        || starts_with_ignore_ascii_case(service, "SIPS+")
+}
+
+fn naptr_service_matches_scheme(scheme: SipScheme, service: &str) -> bool {
+    match scheme {
+        SipScheme::Sip => service_is_sip_naptr(service),
+        SipScheme::Sips => starts_with_ignore_ascii_case(service, "SIPS+"),
+    }
+}
+
+async fn has_scheme_relevant_naptr(
+    resolver: &SresSipResolver,
+    target: &SipTarget,
+) -> Result<bool, SresError> {
+    let records = match resolver
+        .resolver()
+        .resolve(&target.host, RecordType::Naptr)
+        .await
+    {
+        Ok(records) => records,
+        Err(error) if error.is_no_such_name() || error.is_no_data() => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    Ok(records.iter().any(|record| match &record.data {
+        RData::Naptr { services, .. } => naptr_service_matches_scheme(target.scheme, services),
+        _ => false,
+    }))
+}
+
+async fn resolve_ip_addresses(
+    resolver: &SresSipResolver,
+    host: &str,
+) -> Result<Vec<(IpAddr, String)>, SresError> {
+    let mut addresses = Vec::<(IpAddr, String)>::new();
+    let mut first_error = None;
+    let mut family_errors = 0;
+    let families = if resolver.resolver().config().inet6 {
+        [RecordType::Aaaa, RecordType::A].as_slice()
+    } else {
+        [RecordType::A].as_slice()
+    };
+
+    for qtype in families {
+        match resolver.resolver().resolve(host, *qtype).await {
+            Ok(records) => {
+                for record in records {
+                    let (address, canonical) = match &record.data {
+                        RData::A(address) => (IpAddr::V4(*address), record.name.clone()),
+                        RData::Aaaa(address) => (IpAddr::V6(*address), record.name.clone()),
+                        _ => continue,
+                    };
+                    let canonical = canonical.trim_end_matches('.').to_owned();
+                    if !addresses.iter().any(|(existing, _)| *existing == address) {
+                        addresses.push((address, canonical));
+                    }
+                }
+            }
+            Err(error) => {
+                family_errors += 1;
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+
+    if addresses.is_empty() && family_errors == families.len() {
+        Err(first_error.unwrap_or_else(|| SresError::NoData {
+            name: host.to_owned(),
+            record_type: "A/AAAA",
+        }))
+    } else {
+        Ok(addresses)
+    }
+}
+
+async fn resolve_tls_direct_fallback(
+    resolver: &SresSipResolver,
+    target: &SipTarget,
+) -> Result<Vec<SipResolvedTarget>, SresError> {
+    let port = target
+        .port
+        .unwrap_or_else(|| SipTransport::Tls.default_port());
+    if let Ok(address) = target.host.parse::<IpAddr>() {
+        return Ok(vec![SipResolvedTarget {
+            address: SocketAddr::new(address, port),
+            transport: SipTransport::Tls,
+            canonical_name: Some(strip_ip_brackets(&target.host).to_owned()),
+            source: SipResolutionSource::Numeric,
+            priority: None,
+            weight: None,
+        }]);
+    }
+
+    let addresses = resolve_ip_addresses(resolver, &target.host).await?;
+    let results = addresses
+        .into_iter()
+        .map(|(address, canonical)| SipResolvedTarget {
+            address: SocketAddr::new(address, port),
+            transport: SipTransport::Tls,
+            canonical_name: Some(canonical),
+            source: SipResolutionSource::Address,
+            priority: None,
+            weight: None,
+        })
+        .collect::<Vec<_>>();
+    if results.is_empty() {
+        Err(SresError::NoData {
+            name: target.host.clone(),
+            record_type: "A/AAAA",
+        })
+    } else {
+        Ok(results)
+    }
+}
+
+async fn resolve_endpoints(
+    resolver: &SresSipResolver,
+    target: &SipTarget,
+    options: &SipDigOptions,
+    resolution: &SipResolutionOptions,
+) -> Result<Vec<SipResolvedTarget>, SresError> {
+    let result = resolver
+        .resolve_target_with_options(target, resolution)
+        .await;
+    let Err(SresError::NoTransport(_)) = &result else {
+        return result;
+    };
+
+    // `sofia-sresolv` intentionally models upstream's UDP/TCP-only direct
+    // fallback. When the user selected exactly TLS, honor that preference for
+    // the RFC 3263 direct fallback here instead of reporting a nonexistent
+    // transport. Do not bypass a scheme-relevant NAPTR answer: such an answer
+    // is authoritative for the available SIP services.
+    let tls_only = options.transports.len() == 1 && options.transports[0] == SipTransport::Tls;
+    if !tls_only || target.transport.is_some() {
+        return result;
+    }
+    let direct_allowed = target.port.is_some()
+        || target.host.parse::<IpAddr>().is_ok()
+        || !resolution.naptr
+        || !has_scheme_relevant_naptr(resolver, target).await?;
+    if direct_allowed {
+        resolve_tls_direct_fallback(resolver, target).await
+    } else {
+        result
+    }
+}
+
 fn endpoint_weight_data(
     results: &[SipResolvedTarget],
 ) -> (HashMap<usize, u32>, HashMap<usize, f64>) {
@@ -605,10 +762,7 @@ pub async fn execute_with_resolver(
         } else {
             base_resolution.clone()
         };
-        match resolver
-            .resolve_target_with_options(&target, &resolution)
-            .await
-        {
+        match resolve_endpoints(resolver, &target, options, &resolution).await {
             Ok(results) => {
                 let results = results
                     .into_iter()
@@ -765,9 +919,19 @@ mod tests {
     #[test]
     fn same_srv_priority_on_separate_transports_gets_sequential_ranks() {
         let results = vec![
-            srv_result_for("127.0.0.1", "udp-primary.example.com", SipTransport::Udp, 10),
+            srv_result_for(
+                "127.0.0.1",
+                "udp-primary.example.com",
+                SipTransport::Udp,
+                10,
+            ),
             srv_result_for("127.0.0.2", "udp-backup.example.com", SipTransport::Udp, 20),
-            srv_result_for("127.0.0.3", "tcp-primary.example.com", SipTransport::Tcp, 10),
+            srv_result_for(
+                "127.0.0.3",
+                "tcp-primary.example.com",
+                SipTransport::Tcp,
+                10,
+            ),
         ];
         let output = format_targets(&results);
         assert_eq!(
