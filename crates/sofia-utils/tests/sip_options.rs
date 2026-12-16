@@ -53,14 +53,18 @@ async fn spawn_options_server_on(host: &str) -> (SocketAddr, oneshot::Sender<()>
                 .and_then(|line| line.uri.user.clone());
             let missing = user.as_deref() == Some("missing");
             let slow = user.as_deref() == Some("slow");
+            let ringing = user.as_deref() == Some("ringing");
             let bad_extra = user.as_deref() == Some("extra")
                 && (transaction.request().header("X-Probe").is_none()
                     || transaction.request().body.as_ref() != b"probe-body");
-            if slow {
+            if slow || ringing {
                 transaction
                     .reply(180, Some("Ringing"))
                     .await
                     .expect("send provisional OPTIONS response");
+                if ringing {
+                    continue;
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             let status = if missing {
@@ -205,6 +209,24 @@ async fn preliminary_option_prints_provisional_and_final_responses() {
     let text = stdout(&output);
     assert!(text.starts_with("SIP/2.0 180 Ringing"), "stdout: {text}");
     assert!(text.contains("SIP/2.0 200 OK"), "stdout: {text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preliminary_output_is_preserved_when_no_final_response_arrives() {
+    let (server, stop, task) = spawn_options_server().await;
+    let mut args = options_args(server, "ringing", &["--1XX"]);
+    let timeout = args.iter().position(|arg| arg == "--timeout").unwrap() + 1;
+    args[timeout] = "500ms".to_owned();
+    let output = tokio::time::timeout(Duration::from_secs(5), run_sip_options(&args))
+        .await
+        .expect("sip-options timed out");
+    stop_options_server(stop, task).await;
+
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(stderr(&output).is_empty(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.starts_with("SIP/2.0 180 Ringing"), "stdout: {text}");
+    assert!(!text.contains("SIP/2.0 200 OK"), "stdout: {text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

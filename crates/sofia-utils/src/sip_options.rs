@@ -450,40 +450,52 @@ async fn wait_for_final_response(
     outgoing: &sofia_sip_ua::nta::OutgoingHandle,
     request: &OptionsRequest,
 ) -> Result<SipOptionsOutput, SipOptionsError> {
-    let wait = async {
-        let mut stdout = Vec::new();
-        loop {
-            match outgoing.next_event().await {
-                Some(OutgoingEvent::Response { response, .. }) => {
-                    let Some(status_line) = response.status_line() else {
-                        continue;
-                    };
-                    let status = status_line.status;
-                    if status >= 200 || request.preliminary {
-                        stdout.extend_from_slice(&format_response(&response, request.all));
-                    }
-                    if status >= 200 {
-                        return Ok(SipOptionsOutput {
-                            stdout,
-                            status,
-                            exit_code: i32::from(status >= 300),
-                        });
-                    }
-                }
-                Some(OutgoingEvent::TransportError { error, .. }) => {
-                    tracing::debug!(%error, "sip-options transport error before failover");
-                }
-                Some(OutgoingEvent::Failover { .. }) => {}
-                Some(OutgoingEvent::Terminated { .. }) | None => {
-                    return Err(SipOptionsError::NoResponse)
+    let mut stdout = Vec::new();
+    let deadline = tokio::time::Instant::now().checked_add(request.timeout);
+    loop {
+        let event = if let Some(deadline) = deadline {
+            match tokio::time::timeout_at(deadline, outgoing.next_event()).await {
+                Ok(event) => event,
+                // Upstream prints provisional responses as they arrive and
+                // exits 2 when no final response ever completes the exchange.
+                // Keep the already collected provisional output instead of
+                // discarding it with a transport-level error.
+                Err(_) => {
+                    return Ok(SipOptionsOutput {
+                        stdout,
+                        status: 0,
+                        exit_code: 2,
+                    })
                 }
             }
+        } else {
+            outgoing.next_event().await
+        };
+        match event {
+            Some(OutgoingEvent::Response { response, .. }) => {
+                let Some(status_line) = response.status_line() else {
+                    continue;
+                };
+                let status = status_line.status;
+                if status >= 200 || request.preliminary {
+                    stdout.extend_from_slice(&format_response(&response, request.all));
+                }
+                if status >= 200 {
+                    return Ok(SipOptionsOutput {
+                        stdout,
+                        status,
+                        exit_code: i32::from(status >= 300),
+                    });
+                }
+            }
+            Some(OutgoingEvent::TransportError { error, .. }) => {
+                tracing::debug!(%error, "sip-options transport error before failover");
+            }
+            Some(OutgoingEvent::Failover { .. }) => {}
+            Some(OutgoingEvent::Terminated { .. }) | None => {
+                return Err(SipOptionsError::NoResponse)
+            }
         }
-    };
-
-    match tokio::time::timeout(request.timeout, wait).await {
-        Ok(result) => result,
-        Err(_) => Err(SipOptionsError::Timeout),
     }
 }
 
