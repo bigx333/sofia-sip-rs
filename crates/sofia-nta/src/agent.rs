@@ -22,8 +22,7 @@ use crate::error::{NtaError, Result};
 use crate::incoming::{IncomingHandle, IncomingTable, ServerTransaction};
 use crate::leg::{Leg, LegTable};
 use crate::outgoing::{
-    build_ack, build_cancel, ClientTransaction, ClientTransactionState, OutgoingHandle,
-    OutgoingTable,
+    build_cancel, ClientTransaction, ClientTransactionState, OutgoingHandle, OutgoingTable,
 };
 use crate::stateless::{
     annotate_top_via, build_response, make_via, prepare_forwarded_request, response_destination,
@@ -536,8 +535,10 @@ impl NtaAgent {
     /// Sends a 2xx ACK derived from an INVITE request/final response pair.
     ///
     /// ACK for a 2xx response is end-to-end and does not create a client
-    /// transaction, so this helper transmits it statelessly while preserving
-    /// the topmost Via copied from the original INVITE.
+    /// transaction. The helper derives the dialog remote target and route set
+    /// from the response Contact and Record-Route headers before transmitting
+    /// the ACK statelessly. Applications that already manage a dialog leg
+    /// should prefer [`Self::send_leg_ack`].
     pub async fn send_ack(&self, request: &SipMessage, response: &SipMessage) -> Result<()> {
         self.ensure_open()?;
         let status = response
@@ -549,8 +550,46 @@ impl NtaAgent {
                 "send_ack is for end-to-end ACKs to 2xx responses".to_owned(),
             ));
         }
-        let ack = build_ack(request, response, self.core.config.max_forwards)?;
-        self.send_transactionless_request(ack, None).await
+        if request.cseq().map(|cseq| &cseq.method) != Some(&SipMethod::Invite) {
+            return Err(NtaError::InvalidMessage(
+                "send_ack requires the original INVITE request".to_owned(),
+            ));
+        }
+        if request.call_id().map(|call_id| &call_id.id)
+            != response.call_id().map(|call_id| &call_id.id)
+        {
+            return Err(NtaError::InvalidMessage(
+                "response Call-ID does not match the INVITE".to_owned(),
+            ));
+        }
+        let local = request
+            .from()
+            .ok_or(NtaError::MissingHeader("From"))?
+            .clone();
+        let remote = response.to().ok_or(NtaError::MissingHeader("To"))?.clone();
+        if remote.tag.is_none() {
+            return Err(NtaError::InvalidMessage(
+                "2xx response has no To tag".to_owned(),
+            ));
+        }
+        let call_id = request
+            .call_id()
+            .ok_or(NtaError::MissingHeader("Call-ID"))?
+            .id
+            .clone();
+        let leg = Leg::new_dialog(local, remote, call_id);
+        if let Some(cseq) = request.cseq() {
+            leg.set_local_cseq(cseq.sequence);
+        }
+        let record_routes: Vec<_> = response.record_routes().into_iter().cloned().collect();
+        let target = response
+            .contacts()
+            .first()
+            .map(|contact| contact.url.clone());
+        if !record_routes.is_empty() || target.is_some() {
+            leg.client_route(&record_routes, target);
+        }
+        self.send_leg_ack(&leg, request, response).await
     }
 
     /// Sends an end-to-end 2xx ACK using a dialog leg's route set and remote

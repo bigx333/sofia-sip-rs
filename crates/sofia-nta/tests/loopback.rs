@@ -1305,6 +1305,58 @@ async fn udp_invite_success_allows_end_to_end_ack() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn end_to_end_ack_uses_response_contact_target() {
+    let (server, server_addr) = udp_agent().await;
+    let (client, _) = udp_agent().await;
+    let ack_socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let ack_addr = ack_socket.local_addr().unwrap();
+    let uri = format!("sip:bob@{server_addr};transport=udp");
+    let outgoing = client
+        .send_request(request(SipMethod::Invite, uri, "ack-contact-target", 1))
+        .await
+        .unwrap();
+    let (incoming, _) = next_incoming(&server).await;
+    incoming.reply(180, None).await.unwrap();
+    assert_eq!(status(&next_response(&outgoing).await), 180);
+
+    let mut ok = sofia_nta::stateless::build_response(
+        &incoming.request(),
+        200,
+        None,
+        None,
+        Some(&incoming.to_tag()),
+    )
+    .unwrap();
+    let contacts =
+        Contact::parse_list(format!("<sip:bob@{ack_addr};transport=udp>").as_bytes()).unwrap();
+    ok.set_typed_header("Contact", SipHeaderValue::Contact(contacts));
+    incoming.reply_message(ok).await.unwrap();
+    let final_response = next_response(&outgoing).await;
+    assert_eq!(status(&final_response), 200);
+
+    client
+        .send_ack(&outgoing.request(), &final_response)
+        .await
+        .unwrap();
+    let mut buffer = vec![0_u8; 4096];
+    let (len, _) = timeout(
+        TokioDuration::from_secs(2),
+        ack_socket.recv_from(&mut buffer),
+    )
+    .await
+    .expect("timed out waiting for ACK at the response Contact target")
+    .unwrap();
+    let wire = String::from_utf8_lossy(&buffer[..len]);
+    assert!(
+        wire.starts_with(&format!("ACK sip:bob@{ack_addr}")),
+        "ACK must be routed to the response Contact target: {wire}"
+    );
+
+    server.shutdown().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_before_provisional_is_delayed_until_first_provisional() {
     let (server, server_addr) = udp_agent().await;
     let (client, _) = udp_agent().await;
