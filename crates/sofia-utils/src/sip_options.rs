@@ -277,6 +277,12 @@ fn routing_url_for_request(target: &Url, proxy: Option<&Url>, message: &SipMessa
         .unwrap_or_else(|| target.clone())
 }
 
+fn routing_uses_naptr(url: &Url) -> bool {
+    crate::sip_dig::target_from_url(url)
+        .ok()
+        .map_or(true, |target| target.transport.is_none())
+}
+
 async fn narrow_generated_udp_wildcards(
     names: &mut Vec<TpName>,
     resolver: &SresResolver,
@@ -535,6 +541,9 @@ pub async fn execute(request: &OptionsRequest) -> Result<SipOptionsOutput, SipOp
     if let Some(max_forwards) = request.max_forwards {
         config.max_forwards = max_forwards;
     }
+    // RFC 3263 starts directly at the transport-specific SRV lookup when the
+    // routed URI explicitly selects a transport.
+    config.use_naptr = routing_uses_naptr(&routing_url);
     config.user_agent =
         Some(request.user_agent.clone().unwrap_or_else(|| {
             format!("sip-options (sofia-sip-rs {})", env!("CARGO_PKG_VERSION"))
@@ -649,6 +658,16 @@ mod tests {
             routing_url_for_request(&target, Some(&proxy), &message),
             proxy
         );
+    }
+
+    #[test]
+    fn explicit_routed_transport_disables_naptr() {
+        assert!(!routing_uses_naptr(
+            &Url::parse("sip:service@example.com;transport=udp").unwrap()
+        ));
+        assert!(routing_uses_naptr(
+            &Url::parse("sip:service@example.com").unwrap()
+        ));
     }
 
     #[test]
