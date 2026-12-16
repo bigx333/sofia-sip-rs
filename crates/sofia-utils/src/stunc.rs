@@ -314,9 +314,7 @@ async fn execute_against_server(
     }
 
     if args.nat {
-        let discovery = client.binding_request(server).await?;
-        let alternate = discovery.changed_address;
-        let discovery = client.discover_nat_type(server, alternate).await?;
+        let discovery = client.discover_nat_type(server, None).await?;
         if !binding {
             stdout.push_str(&format_mapped_address(&discovery));
         }
