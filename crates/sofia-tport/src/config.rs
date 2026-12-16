@@ -78,6 +78,10 @@ pub struct TportConfig {
     pub respond_to_keepalive: bool,
     /// Bounded capacity of each transport event channel.
     pub channel_capacity: usize,
+    /// Request-target path used in outbound WebSocket upgrade requests
+    /// (RFC 7118 leaves the path application-specific; many gateways expect
+    /// a path other than `/`).
+    pub websocket_path: String,
 }
 
 impl Default for TportConfig {
@@ -93,6 +97,7 @@ impl Default for TportConfig {
             framing: MessageFraming::Sip,
             respond_to_keepalive: true,
             channel_capacity: 64,
+            websocket_path: "/".to_owned(),
         }
     }
 }
@@ -137,6 +142,13 @@ impl TportConfig {
     #[must_use]
     pub fn with_stun_demux(mut self, enabled: bool) -> Self {
         self.stun_demux = enabled;
+        self
+    }
+
+    /// Returns a copy using `path` as the WebSocket upgrade request target.
+    #[must_use]
+    pub fn with_websocket_path(mut self, path: impl Into<String>) -> Self {
+        self.websocket_path = path.into();
         self
     }
 }

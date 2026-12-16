@@ -468,17 +468,39 @@ where
         .map_err(TportError::WebSocket)
 }
 
-fn websocket_uri(protocol: TransportProtocol, target: SocketAddr) -> Result<String> {
+fn websocket_uri(
+    protocol: TransportProtocol,
+    target: SocketAddr,
+    server_name: Option<&str>,
+    path: &str,
+) -> Result<String> {
     let scheme = match protocol {
         TransportProtocol::Ws => "ws",
         TransportProtocol::Wss => "wss",
         other => return Err(TportError::UnsupportedProtocol(other.to_string())),
     };
-    Ok(format!("{scheme}://{target}/"))
+    // The upgrade request's `Host` header carries the certificate/server
+    // name when one is known: endpoints behind virtual hosts reject a bare
+    // resolved IP. `SocketAddr` already formats IPv6 with brackets.
+    let authority = match server_name {
+        Some(name) if !name.is_empty() => format!("{name}:{}", target.port()),
+        _ => target.to_string(),
+    };
+    let path = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    };
+    Ok(format!("{scheme}://{authority}{path}"))
 }
 
-fn client_request(protocol: TransportProtocol, target: SocketAddr) -> Result<ClientRequestBuilder> {
-    let uri = websocket_uri(protocol, target)?
+fn client_request(
+    protocol: TransportProtocol,
+    target: SocketAddr,
+    server_name: Option<&str>,
+    path: &str,
+) -> Result<ClientRequestBuilder> {
+    let uri = websocket_uri(protocol, target, server_name, path)?
         .parse()
         .map_err(|error| TportError::InvalidName(format!("invalid WebSocket URI: {error}")))?;
     Ok(ClientRequestBuilder::new(uri).with_sub_protocol("sip"))
@@ -551,7 +573,12 @@ async fn establish_client_connection(
 ) -> Result<Arc<WsConnection>> {
     tcp.set_nodelay(true)?;
     let local_addr = tcp.local_addr()?;
-    let request = client_request(inner.protocol, remote_addr)?;
+    let request = client_request(
+        inner.protocol,
+        remote_addr,
+        server_name,
+        &inner.config.websocket_path,
+    )?;
     match inner.protocol {
         TransportProtocol::Ws => {
             let (websocket, response) = client_async(request, tcp).await?;
@@ -822,4 +849,42 @@ fn spawn_accept_loop(listener: TcpListener, inner: &Arc<WsTransportInner>) -> Jo
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn websocket_uri_uses_socket_addr_without_server_name() {
+        let target: SocketAddr = "127.0.0.1:8443".parse().unwrap();
+        let uri = websocket_uri(TransportProtocol::Ws, target, None, "/").unwrap();
+        assert_eq!(uri, "ws://127.0.0.1:8443/");
+    }
+
+    #[test]
+    fn websocket_uri_prefers_server_name_for_host() {
+        // Endpoints behind virtual hosts reject an upgrade whose Host header
+        // is a bare resolved IP; the certificate/server name must be used.
+        let target: SocketAddr = "127.0.0.1:8443".parse().unwrap();
+        let uri = websocket_uri(TransportProtocol::Wss, target, Some("sip.example.com"), "/")
+            .unwrap();
+        assert_eq!(uri, "wss://sip.example.com:8443/");
+    }
+
+    #[test]
+    fn websocket_uri_honors_configured_path() {
+        let target: SocketAddr = "127.0.0.1:8443".parse().unwrap();
+        let uri = websocket_uri(TransportProtocol::Ws, target, None, "/ws").unwrap();
+        assert_eq!(uri, "ws://127.0.0.1:8443/ws");
+        let uri = websocket_uri(TransportProtocol::Ws, target, None, "ws").unwrap();
+        assert_eq!(uri, "ws://127.0.0.1:8443/ws");
+    }
+
+    #[test]
+    fn websocket_uri_brackets_ipv6_targets() {
+        let target: SocketAddr = "[::1]:5060".parse().unwrap();
+        let uri = websocket_uri(TransportProtocol::Ws, target, None, "/").unwrap();
+        assert_eq!(uri, "ws://[::1]:5060/");
+    }
 }
