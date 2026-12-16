@@ -709,6 +709,12 @@ fn finalize_response(
     let body_len = message.body.len();
     let framing_forbidden = status < 200 || status == 204;
 
+    if matches!(request_version, HttpVersion::Http10) {
+        message
+            .headers
+            .retain(|header| !matches!(header, HttpHeader::TransferEncoding(_)));
+    }
+
     if framing_forbidden {
         message.headers.retain(|header| {
             !matches!(

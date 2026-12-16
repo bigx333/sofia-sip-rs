@@ -628,6 +628,28 @@ async fn head_and_no_content_responses_have_no_wire_body() {
 }
 
 #[tokio::test]
+async fn http10_replies_do_not_use_chunked_encoding() {
+    let server = start_core_server().await.unwrap();
+
+    let response = raw_exchange(
+        server.local_addr(),
+        b"GET /chunked HTTP/1.0\r\nHost: localhost\r\n\r\n",
+    )
+    .await;
+    let (headers, body) = split_wire_response(&response);
+    assert!(headers.starts_with(b"HTTP/1.1 200"));
+    assert!(!headers
+        .windows(b"Transfer-Encoding:".len())
+        .any(|window| window.eq_ignore_ascii_case(b"Transfer-Encoding:")));
+    assert!(headers
+        .windows(b"Content-Length: 16".len())
+        .any(|window| window.eq_ignore_ascii_case(b"Content-Length: 16")));
+    assert_eq!(body, b"chunked-response");
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn malformed_and_unsupported_requests_get_automatic_errors() {
     let server = NthServer::bind(loopback_config()).await.unwrap();
     server
