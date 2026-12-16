@@ -415,28 +415,34 @@ fn endpoint_weight_data(
         }
     }
 
-    let mut srv_weight_totals = HashMap::<(SipTransport, u16), u64>::new();
-    let mut srv_address_counts =
-        HashMap::<(SipTransport, u16, u16, Option<String>, u16), usize>::new();
+    type SrvTargetKey = (SipTransport, u16, u16, Option<String>, u16);
+    let mut srv_weights = HashMap::<SrvTargetKey, u16>::new();
+    let mut srv_address_counts = HashMap::<SrvTargetKey, usize>::new();
     let mut srv_transports = Vec::new();
     for result in results {
         if let (Some(priority), Some(weight)) = (result.priority, result.weight) {
-            *srv_weight_totals
-                .entry((result.transport, priority))
-                .or_insert(0) += u64::from(weight);
-            *srv_address_counts
-                .entry((
-                    result.transport,
-                    priority,
-                    weight,
-                    result.canonical_name.clone(),
-                    result.address.port(),
-                ))
-                .or_insert(0) += 1;
+            let key = (
+                result.transport,
+                priority,
+                weight,
+                result.canonical_name.clone(),
+                result.address.port(),
+            );
+            // Multiple A/AAAA results for one SRV target are alternative
+            // addresses for the same weighted server, not independent SRV
+            // records contributing weight to the priority group.
+            srv_weights.entry(key.clone()).or_insert(weight);
+            *srv_address_counts.entry(key).or_insert(0) += 1;
             if !srv_transports.contains(&result.transport) {
                 srv_transports.push(result.transport);
             }
         }
+    }
+    let mut srv_weight_totals = HashMap::<(SipTransport, u16), u64>::new();
+    for ((transport, priority, _, _, _), weight) in &srv_weights {
+        *srv_weight_totals
+            .entry((*transport, *priority))
+            .or_insert(0) += u64::from(*weight);
     }
     let srv_transport_count = srv_transports.len().max(1) as f64;
 
@@ -704,6 +710,32 @@ mod tests {
     fn force_sips_changes_scheme() {
         let target = target_from_text("sip:example.com", true).unwrap();
         assert_eq!(target.scheme, SipScheme::Sips);
+    }
+
+    fn srv_result(ip: &str, target: &str, weight: u16) -> SipResolvedTarget {
+        SipResolvedTarget {
+            address: format!("{ip}:5070").parse().unwrap(),
+            transport: SipTransport::Udp,
+            canonical_name: Some(target.to_owned()),
+            source: SipResolutionSource::Srv,
+            priority: Some(10),
+            weight: Some(weight),
+        }
+    }
+
+    #[test]
+    fn multihomed_srv_target_contributes_weight_once() {
+        let results = vec![
+            srv_result("127.0.0.1", "a.example.com", 100),
+            srv_result("127.0.0.2", "a.example.com", 100),
+            srv_result("127.0.0.3", "b.example.com", 100),
+        ];
+        assert_eq!(
+            format_targets(&results),
+            "\t1 0.250 udp 5070 127.0.0.1\n\
+             \t1 0.250 udp 5070 127.0.0.2\n\
+             \t1 0.500 udp 5070 127.0.0.3\n"
+        );
     }
 
     #[test]
