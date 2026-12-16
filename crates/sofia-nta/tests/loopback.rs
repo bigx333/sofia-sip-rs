@@ -1358,6 +1358,10 @@ async fn send_ack_reuses_registered_dialog_route_set() {
         SipHeaderValue::From(addr("<sip:alice@example.com>;tag=local")),
     );
     invite.set_typed_header(
+        "To",
+        SipHeaderValue::To(addr("<sip:bob@example.com>;tag=remote")),
+    );
+    invite.set_typed_header(
         "Via",
         SipHeaderValue::Via(
             Via::parse_list(b"SIP/2.0/UDP client.example;branch=z9hG4bKinvite").unwrap(),
