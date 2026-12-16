@@ -290,7 +290,7 @@ fn urlmap_alternating_extremes_stress() {
 
     // Remove first, last, first, last...
     for i in 0..N {
-        let target = if i % 2 == 0 {
+        let target = if i.is_multiple_of(2) {
             map.iter().next().map(|(_, value)| *value)
         } else {
             map.iter().next_back().map(|(_, value)| *value)

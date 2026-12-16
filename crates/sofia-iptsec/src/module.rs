@@ -888,7 +888,7 @@ impl AuthModule {
         if response
             .uri
             .as_deref()
-            .map_or(true, |uri| !Self::digest_uri_matches(uri, request_url))
+            .is_none_or(|uri| !Self::digest_uri_matches(uri, request_url))
         {
             return Self::bad_request("Authorization URI does not match request URI");
         }

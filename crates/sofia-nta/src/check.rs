@@ -229,7 +229,7 @@ pub fn check_session_content(
     }
 
     let disposition = content_disposition(request);
-    let acceptable_type = if disposition.as_ref().map_or(true, |disposition| {
+    let acceptable_type = if disposition.as_ref().is_none_or(|disposition| {
         disposition
             .disposition_type
             .eq_ignore_ascii_case(b"session")
@@ -251,8 +251,8 @@ pub fn check_session_content(
         disposition.is_some_and(|disposition| disposition.optional)
     };
 
-    let acceptable_encoding = content_encoding(request).map_or(true, |encoding| {
-        encoding.items.first().map_or(true, |first| {
+    let acceptable_encoding = content_encoding(request).is_none_or(|encoding| {
+        encoding.items.first().is_none_or(|first| {
             first.is_empty()
                 || first.eq_ignore_ascii_case(b"gzip")
                 || first.eq_ignore_ascii_case(b"deflate")

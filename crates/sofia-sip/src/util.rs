@@ -150,11 +150,11 @@ pub fn sip_sanity_check(message: &SipMessage) -> bool {
         }
         match request.uri.scheme {
             UrlScheme::Sip | UrlScheme::Sips | UrlScheme::Im | UrlScheme::Pres => {
-                if request.uri.host.as_deref().map_or(true, str::is_empty) {
+                if request.uri.host.as_deref().is_none_or(str::is_empty) {
                     return false;
                 }
             }
-            UrlScheme::Tel if request.uri.user.as_deref().map_or(true, str::is_empty) => {
+            UrlScheme::Tel if request.uri.user.as_deref().is_none_or(str::is_empty) => {
                 return false;
             }
             _ => {}

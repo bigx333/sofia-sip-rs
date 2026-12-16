@@ -1114,7 +1114,7 @@ impl Actor {
             if handle
                 .publication
                 .as_ref()
-                .map_or(true, |state| state.event != event)
+                .is_none_or(|state| state.event != event)
             {
                 handle.publication = Some(PublicationState {
                     event: event.clone(),

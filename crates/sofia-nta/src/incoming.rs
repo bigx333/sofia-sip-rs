@@ -903,7 +903,7 @@ impl ServerTransaction {
             .lock()
             .expect("server transaction mutex poisoned")
             .as_ref()
-            .map_or(true, |active| active.rseq != rseq)
+            .is_none_or(|active| active.rseq != rseq)
             && !self
                 .reliable_tasks
                 .lock()

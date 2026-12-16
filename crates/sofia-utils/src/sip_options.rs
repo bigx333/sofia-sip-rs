@@ -278,7 +278,7 @@ fn routing_url_for_request(target: &Url, proxy: Option<&Url>, message: &SipMessa
 fn routing_uses_naptr(url: &Url) -> bool {
     crate::sip_dig::target_from_url(url)
         .ok()
-        .map_or(true, |target| target.transport.is_none())
+        .is_none_or(|target| target.transport.is_none())
 }
 
 async fn narrow_generated_udp_wildcards(

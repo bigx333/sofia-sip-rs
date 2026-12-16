@@ -527,7 +527,7 @@ where
         if !realm_matches {
             return false;
         }
-        opaque.map_or(true, |opaque| {
+        opaque.is_none_or(|opaque| {
             param_bytes(&auth.params, "opaque").is_some_and(|value| value == opaque.as_bytes())
         })
     })

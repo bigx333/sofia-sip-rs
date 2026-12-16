@@ -336,7 +336,7 @@ mod tests {
 
         // The legacy padded algorithm differs from RFC 5389 for this input.
         let (hmac_input, _, _) = integrity_input(&encoded).unwrap();
-        assert_ne!(hmac_input.len() % 64, 0);
+        assert!(!hmac_input.len().is_multiple_of(64));
     }
 
     #[test]

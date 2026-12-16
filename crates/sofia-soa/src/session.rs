@@ -849,13 +849,12 @@ impl SoaSession {
     ) -> Result<(SdpSession, Option<String>, bool), SoaError> {
         match input.into() {
             SdpInput::Session(sdp) => {
-                let new_version = existing.map_or(true, |description| {
-                    sdp_session_cmp(sdp.as_ref(), &description.sdp) != 0
-                });
+                let new_version = existing
+                    .is_none_or(|description| sdp_session_cmp(sdp.as_ref(), &description.sdp) != 0);
                 Ok((*sdp, None, new_version))
             }
             SdpInput::Text(text) => {
-                let new_version = existing.map_or(true, |description| description.unparsed != text);
+                let new_version = existing.is_none_or(|description| description.unparsed != text);
                 if !new_version {
                     let sdp = existing
                         .expect("new_version is always true when existing is absent")
@@ -1041,9 +1040,10 @@ impl SoaSession {
             );
         }
 
-        let changed = self.local.as_ref().map_or(true, |description| {
-            sdp_session_cmp(&description.sdp, &local) != 0
-        });
+        let changed = self
+            .local
+            .as_ref()
+            .is_none_or(|description| sdp_session_cmp(&description.sdp, &local) != 0);
         let generates_description = matches!(
             action,
             OfferAnswerAction::GenerateOffer | OfferAnswerAction::GenerateAnswer
@@ -1052,7 +1052,7 @@ impl SoaSession {
             && self
                 .latest_generated
                 .as_ref()
-                .map_or(true, |latest| sdp_session_cmp(&local, latest) != 0);
+                .is_none_or(|latest| sdp_session_cmp(&local, latest) != 0);
 
         let mut stored_local = local;
         let mut stored_description = None;
@@ -1386,7 +1386,7 @@ fn reject_media(session: &mut SdpSession, remote: &SdpSession) {
         if remote
             .media
             .get(index)
-            .map_or(true, |remote_media| remote_media.rejected)
+            .is_none_or(|remote_media| remote_media.rejected)
         {
             reject_existing_media(media);
         }

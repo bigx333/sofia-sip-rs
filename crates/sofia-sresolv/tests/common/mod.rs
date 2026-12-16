@@ -255,11 +255,24 @@ pub struct MockDnsServer {
 
 impl MockDnsServer {
     pub async fn start(zone: DnsZone) -> Self {
-        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let addr = udp.local_addr().unwrap();
-        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, addr.port()))
-            .await
-            .unwrap();
+        // DNS uses the same port for UDP and TCP. Allocate the TCP half with
+        // port 0, then retry the paired UDP bind until both ephemeral halves
+        // are held by this server. Binding UDP first and then a fixed TCP port
+        // raced parallel test processes that could already own that TCP port.
+        let mut pair = None;
+        for _ in 0..100 {
+            let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = tcp.local_addr().unwrap();
+            match UdpSocket::bind((Ipv4Addr::LOCALHOST, addr.port())).await {
+                Ok(udp) => {
+                    pair = Some((udp, tcp, addr));
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(error) => panic!("failed to bind mock DNS UDP socket: {error}"),
+            }
+        }
+        let (udp, tcp, addr) = pair.expect("no ephemeral UDP/TCP port pair available");
         let zone = Arc::new(Mutex::new(zone));
         let control = Arc::new(Mutex::new(ServerControl::default()));
         let wrong_id_once = Arc::new(AtomicBool::new(false));
