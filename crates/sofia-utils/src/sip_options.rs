@@ -347,6 +347,22 @@ pub fn format_response(response: &SipMessage, all: bool) -> Vec<u8> {
     output
 }
 
+fn proxy_uses_secure_transport(proxy: &Url) -> bool {
+    proxy.scheme == UrlScheme::Sips
+        || url_param(proxy.params.as_deref(), "transport")
+            .flatten()
+            .is_some_and(|transport| transport.eq_ignore_ascii_case("tls"))
+}
+
+fn validate_proxy_for_target(target: &Url, proxy: &Url) -> Result<(), SipOptionsError> {
+    if target.scheme == UrlScheme::Sips && !proxy_uses_secure_transport(proxy) {
+        return Err(SipOptionsError::InvalidInput(format!(
+            "plaintext proxy URI `{proxy}` cannot be used for a SIPS target"
+        )));
+    }
+    Ok(())
+}
+
 fn tls_needed(target: &Url, bind_names: &[TpName]) -> bool {
     target.scheme == UrlScheme::Sips
         || url_param(target.params.as_deref(), "transport")
@@ -428,6 +444,7 @@ pub async fn execute(request: &OptionsRequest) -> Result<SipOptionsOutput, SipOp
         .transpose()?;
     if let Some(proxy_url) = &proxy {
         ensure_sip_url(proxy_url, "proxy URI")?;
+        validate_proxy_for_target(&target_url, proxy_url)?;
     }
 
     let bind_names = bind_transport_names(&request.bind)?;
@@ -534,6 +551,17 @@ mod tests {
         let encoded = String::from_utf8(message.header("From").unwrap().encode()).unwrap();
         assert!(!encoded.contains("secret"), "{encoded}");
         assert!(encoded.contains("sip:alice@example.com"), "{encoded}");
+    }
+
+    #[test]
+    fn sips_target_rejects_plaintext_proxy() {
+        let target = Url::parse("sips:service@example.com").unwrap();
+        let plaintext = Url::parse("sip:proxy.example.com").unwrap();
+        assert!(validate_proxy_for_target(&target, &plaintext).is_err());
+        let tls = Url::parse("sip:proxy.example.com;transport=tls").unwrap();
+        assert!(validate_proxy_for_target(&target, &tls).is_ok());
+        let sips = Url::parse("sips:proxy.example.com").unwrap();
+        assert!(validate_proxy_for_target(&target, &sips).is_ok());
     }
 
     #[test]
