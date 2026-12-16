@@ -892,6 +892,25 @@ mod tests {
     }
 
     #[test]
+    fn unwatched_reliable_history_is_pruned() {
+        let event = NeaEvent::create(
+            EventPackage::fast_test("presence", "application/pidf+xml")
+                .with_payload("initial")
+                .reliable(true),
+        )
+        .unwrap();
+        event
+            .update(EventUpdate::payload("application/pidf+xml", "update-1"))
+            .unwrap();
+        event
+            .update(EventUpdate::payload("application/pidf+xml", "update-2"))
+            .unwrap();
+        event.prune_reliable(&[]);
+        let state = event.locked_state();
+        assert!(state.views.values().all(|view| view.revisions.is_empty()));
+    }
+
+    #[test]
     fn media_ranges_match_wildcards() {
         assert!(media_range_matches("application/pidf+xml", "*/*"));
         assert!(media_range_matches("application/pidf+xml", "application/*"));

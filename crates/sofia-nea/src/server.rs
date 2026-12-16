@@ -1647,21 +1647,29 @@ fn prune_reliable_queues(inner: &Arc<ServerInner>) {
             .or_insert(delivered);
     }
 
-    let events = {
-        let events = inner.state.lock().expect("server mutex poisoned");
-        constraints
-            .into_iter()
-            .filter_map(|((event_name, content_type, audience), delivered)| {
-                events
-                    .events
-                    .get(&event_name)
-                    .cloned()
-                    .map(|event| (event, content_type, audience, delivered))
-            })
-            .collect::<Vec<_>>()
-    };
-    for (event, content_type, audience, delivered) in events {
-        event.prune_reliable(&[(content_type, audience, delivered)]);
+    let mut grouped: HashMap<String, Vec<(String, PayloadAudience, u64)>> = HashMap::new();
+    for ((event_name, content_type, audience), delivered) in constraints {
+        grouped
+            .entry(event_name)
+            .or_default()
+            .push((content_type, audience, delivered));
+    }
+
+    // Every registered event is pruned exactly once, with the constraints for
+    // all of its views presented together. Events with no live subscribers get
+    // an empty constraint list, which drops history that future subscribers
+    // would never replay.
+    let events = inner
+        .state
+        .lock()
+        .expect("server mutex poisoned")
+        .events
+        .values()
+        .cloned()
+        .collect::<Vec<_>>();
+    for event in events {
+        let delivered = grouped.remove(&event.name()).unwrap_or_default();
+        event.prune_reliable(&delivered);
     }
 }
 

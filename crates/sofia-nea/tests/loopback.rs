@@ -1018,3 +1018,79 @@ async fn removing_an_event_terminates_its_subscribers_with_deactivated() {
     peers.client.close().await;
     peers.server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reliable_queues_are_pruned_independently_for_multiple_payload_views() {
+    let package = presence_package()
+        .reliable(true)
+        .with_accept("application/x-test+xml")
+        .with_throttle(Duration::from_millis(300), Duration::ZERO);
+    let peers = peers(
+        package,
+        NeaServerConfig::fast_test().with_authorization_policy(AuthorizationPolicy::Automatic),
+        NeaClientConfig::fast_test().with_local_uri("sip:watcher@localhost.invalid"),
+    )
+    .await;
+    let (second_agent, _) = udp_agent().await;
+    let second_client = Arc::new(
+        NeaClient::new(
+            second_agent,
+            NeaClientConfig::fast_test().with_local_uri("sip:watcher2@localhost.invalid"),
+        )
+        .unwrap(),
+    );
+    let second_events = ClientEvents::start(second_client.clone());
+
+    peers
+        .client
+        .subscribe(subscribe_request(peers.server_addr, "presence", 2))
+        .await
+        .unwrap();
+    let second_request = SubscribeRequest::new(target(peers.server_addr), "presence")
+        .with_accept("application/x-test+xml")
+        .with_expires(2)
+        .with_local("sip:watcher2@localhost.invalid");
+    second_client.subscribe(second_request).await.unwrap();
+    assert_eq!(
+        wait_subscribe_response(&peers.client_events, SubscribeKind::Initial)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        wait_subscribe_response(&second_events, SubscribeKind::Initial)
+            .await
+            .0,
+        200
+    );
+    let _ = wait_notify(&peers.client_events, SubState::Active).await;
+    let _ = wait_notify(&second_events, SubState::Active).await;
+
+    for (content_type, payload) in [
+        ("application/x-test+xml", "xml-revision-2"),
+        ("application/pidf+xml", "pidf-revision-2"),
+        ("application/x-test+xml", "xml-revision-3"),
+        ("application/pidf+xml", "pidf-revision-3"),
+    ] {
+        peers
+            .server
+            .update_event(&peers.event, EventUpdate::payload(content_type, payload))
+            .await
+            .unwrap();
+    }
+
+    let first_xml = wait_notify(&second_events, SubState::Active).await;
+    assert_eq!(first_xml.payload.as_ref(), b"xml-revision-2");
+    let second_xml = wait_notify(&second_events, SubState::Active).await;
+    assert_eq!(second_xml.payload.as_ref(), b"xml-revision-3");
+    let first_pidf = wait_notify(&peers.client_events, SubState::Active).await;
+    assert_eq!(first_pidf.payload.as_ref(), b"pidf-revision-2");
+    let second_pidf = wait_notify(&peers.client_events, SubState::Active).await;
+    assert_eq!(second_pidf.payload.as_ref(), b"pidf-revision-3");
+
+    second_events.close();
+    second_client.close().await;
+    peers.client_events.close();
+    peers.client.close().await;
+    peers.server.close().await;
+}
