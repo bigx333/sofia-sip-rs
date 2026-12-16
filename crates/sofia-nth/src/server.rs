@@ -417,7 +417,11 @@ async fn handle_connection(
     } else {
         Box::pin(tcp)
     };
-    connection_loop(&mut stream, peer_addr, local_addr, state, shutdown_rx).await
+    let result = connection_loop(&mut stream, peer_addr, local_addr, state, shutdown_rx).await;
+    if let Err(error) = stream.shutdown().await {
+        trace!(%error, %peer_addr, "NTH stream close notification failed");
+    }
+    result
 }
 
 enum Incoming {

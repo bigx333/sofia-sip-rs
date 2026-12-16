@@ -216,6 +216,38 @@ async fn tls_methods_bodies_statuses_and_chunking() {
 }
 
 #[tokio::test]
+async fn tls_connection_close_includes_close_notify() {
+    let identity = SelfSignedTlsIdentity::loopback().unwrap();
+    let (server_tls, client_tls) = identity.configs().unwrap();
+    let mut server_config = loopback_config();
+    server_config.tls_server_config = Some(server_tls);
+    let server = NthServer::bind(server_config).await.unwrap();
+    register_core_routes(&server).unwrap();
+
+    let connector = tokio_rustls::TlsConnector::from(client_tls);
+    let tcp = TcpStream::connect(server.local_addr()).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from("localhost")
+        .unwrap()
+        .to_owned();
+    let mut tls = connector.connect(name, tcp).await.unwrap();
+    tls.write_all(
+        b"GET /close HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    tls.flush().await.unwrap();
+
+    let mut response = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(2), tls.read_to_end(&mut response))
+        .await
+        .unwrap();
+    assert!(read.is_ok(), "TLS close was truncated: {read:?}");
+    assert!(response.starts_with(b"HTTP/1.1 200"));
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn persistent_connection_is_reused_and_close_tears_it_down() {
     let server = NthServer::bind(loopback_config()).await.unwrap();
     let peers = Arc::new(Mutex::new(Vec::new()));
