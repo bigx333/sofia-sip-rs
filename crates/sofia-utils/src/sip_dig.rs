@@ -683,6 +683,18 @@ pub fn format_targets(results: &[SipResolvedTarget]) -> String {
     output
 }
 
+fn terminal_safe(input: &str) -> String {
+    let mut output = String::new();
+    for character in input.chars() {
+        if character.is_control() {
+            let _ = write!(output, "\\u{{{:x}}}", character as u32);
+        } else {
+            output.push(character);
+        }
+    }
+    output
+}
+
 fn format_naptr_records(records: &[sofia_sip_ua::sresolv::ResourceRecord]) -> String {
     let mut output = String::new();
     for record in records {
@@ -697,11 +709,17 @@ fn format_naptr_records(records: &[sofia_sip_ua::sresolv::ResourceRecord]) -> St
         else {
             continue;
         };
-        let _ = writeln!(output, "{}", record.name);
+        let _ = writeln!(output, "{}", terminal_safe(&record.name));
         let _ = writeln!(
             output,
             "\t{} IN NAPTR {} {} \"{}\" \"{}\" \"{}\" {}",
-            record.ttl, order, preference, flags, services, regexp, replacement
+            record.ttl,
+            order,
+            preference,
+            terminal_safe(flags),
+            terminal_safe(services),
+            terminal_safe(regexp),
+            terminal_safe(replacement)
         );
     }
     output
@@ -940,6 +958,25 @@ mod tests {
              \t2 0.500 udp 5070 127.0.0.2\n\
              \t3 0.500 tcp 5070 127.0.0.3\n"
         );
+    }
+
+    #[test]
+    fn naptr_printing_escapes_terminal_control_characters() {
+        let records = vec![sofia_sip_ua::sresolv::ResourceRecord::new(
+            "example.com.",
+            60,
+            RData::Naptr {
+                order: 100,
+                preference: 10,
+                flags: "s".to_owned(),
+                services: "SIP+D2U".to_owned(),
+                regexp: "\u{1b}[2J".to_owned(),
+                replacement: "_sip._udp.example.com.".to_owned(),
+            },
+        )];
+        let output = format_naptr_records(&records);
+        assert!(!output.contains('\u{1b}'), "{output:?}");
+        assert!(output.contains("\\u{1b}[2J"), "{output}");
     }
 
     #[test]
