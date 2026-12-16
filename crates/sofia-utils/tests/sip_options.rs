@@ -27,10 +27,10 @@ async fn run_sip_options(args: &[String]) -> Output {
         .expect("failed to run sip-options")
 }
 
-async fn spawn_options_server() -> (SocketAddr, oneshot::Sender<()>, JoinHandle<()>) {
+async fn spawn_options_server_on(host: &str) -> (SocketAddr, oneshot::Sender<()>, JoinHandle<()>) {
     let agent = NtaAgent::new(NtaConfig::fast_test()).expect("create responder agent");
     let transport = agent
-        .bind_tport(&TpName::new(TransportProtocol::Udp, "127.0.0.1", Some(0)))
+        .bind_tport(&TpName::new(TransportProtocol::Udp, host, Some(0)))
         .await
         .expect("bind responder UDP transport");
     let address = transport.local_addr();
@@ -96,6 +96,10 @@ async fn spawn_options_server() -> (SocketAddr, oneshot::Sender<()>, JoinHandle<
     (address, stop_tx, task)
 }
 
+async fn spawn_options_server() -> (SocketAddr, oneshot::Sender<()>, JoinHandle<()>) {
+    spawn_options_server_on("127.0.0.1").await
+}
+
 async fn stop_options_server(stop: oneshot::Sender<()>, task: JoinHandle<()>) {
     let _ = stop.send(());
     tokio::time::timeout(Duration::from_secs(2), task)
@@ -146,6 +150,29 @@ async fn options_receives_200_ok_from_loopback_nta_responder() {
     assert!(
         !text.contains("Call-ID:"),
         "default output should filter transaction headers: {text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_bind_reaches_ipv6_loopback_udp_target() {
+    let (server, stop, task) = spawn_options_server_on("::1").await;
+    let args = vec![
+        "--from".to_owned(),
+        "sip:alice@example.com".to_owned(),
+        "--timeout".to_owned(),
+        "2".to_owned(),
+        format!("sip:service@{server};transport=udp"),
+    ];
+    let output = tokio::time::timeout(Duration::from_secs(5), run_sip_options(&args))
+        .await
+        .expect("sip-options timed out");
+    stop_options_server(stop, task).await;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(
+        stdout(&output).starts_with("SIP/2.0 200 OK"),
+        "stdout: {}",
+        stdout(&output)
     );
 }
 

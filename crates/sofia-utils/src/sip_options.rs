@@ -244,6 +244,13 @@ pub fn bind_transport_names(bind: &str) -> Result<Vec<TpName>, SipOptionsError> 
     for protocol in protocols {
         let mut name = base.clone();
         name.protocol = protocol;
+        if protocol == TransportProtocol::Udp && name.host == "*" {
+            names.push(name.clone());
+            // `sip:*:*` must be able to reach both address families. The
+            // transport layer's `*` wildcard is IPv4-only, so add an IPv6
+            // wildcard datagram listener alongside it.
+            name.host = "::".to_owned();
+        }
         names.push(name);
     }
     Ok(names)
@@ -471,7 +478,13 @@ pub async fn execute(request: &OptionsRequest) -> Result<SipOptionsOutput, SipOp
     let agent = NtaAgent::new(config)?;
     let execution = async {
         for name in &bind_names {
-            agent.bind_tport(name).await?;
+            match agent.bind_tport(name).await {
+                Ok(_) => {}
+                Err(error) if name.protocol == TransportProtocol::Udp && name.host == "::" => {
+                    tracing::debug!(%error, "IPv6 wildcard UDP bind is unavailable");
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         execute_with_agent(&agent, request).await
     }
@@ -507,10 +520,13 @@ mod tests {
             names.iter().map(|name| name.protocol).collect::<Vec<_>>(),
             vec![
                 TransportProtocol::Udp,
+                TransportProtocol::Udp,
                 TransportProtocol::Tcp,
                 TransportProtocol::Tls
             ]
         );
+        assert_eq!(names[0].host, "*");
+        assert_eq!(names[1].host, "::");
     }
 
     #[test]
