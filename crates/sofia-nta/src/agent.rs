@@ -109,6 +109,14 @@ pub(crate) struct AgentCore {
 
 impl AgentCore {
     pub(crate) async fn emit_event(&self, event: NtaEvent) {
+        if self.closed.load(Ordering::SeqCst) {
+            // Shutdown must not depend on the application draining events.
+            // Preserve normal-lossless backpressure while the agent is open,
+            // but once close begins a final termination event is less
+            // important than making shutdown itself cancellation-safe.
+            let _ = self.event_tx.try_send(event);
+            return;
+        }
         if let Err(error) = self.event_tx.send(event).await {
             warn!(%error, "transaction agent event channel closed");
         }
@@ -848,6 +856,11 @@ impl NtaAgent {
         }
         self.core.tports.shutdown().await;
         if let Some(task) = self.dispatch_task.lock().await.take() {
+            // A dispatch task can already be blocked publishing to a full
+            // event channel from before `closed` was set. Closing transports
+            // means it cannot make useful progress, so cancel that publisher
+            // rather than making shutdown depend on application consumption.
+            task.abort();
             let _ = task.await;
         }
     }

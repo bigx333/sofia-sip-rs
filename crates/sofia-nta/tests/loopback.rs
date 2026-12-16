@@ -509,6 +509,47 @@ async fn oversized_request_retries_udp_after_tcp_connect_timeout() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_does_not_wait_for_a_full_event_queue() {
+    let mut config = test_config();
+    config.event_channel_capacity = 1;
+    let (server, server_addr) = agent_with_config(TransportProtocol::Udp, config).await;
+    let (client, _) = udp_agent().await;
+    let uri = format!("sip:service@{server_addr};transport=udp");
+
+    let first = client
+        .send_request(request(SipMethod::Options, uri.clone(), "full-queue-1", 1))
+        .await
+        .unwrap();
+    timeout(TokioDuration::from_secs(2), async {
+        while server.incoming_transaction_count() == 0 {
+            tokio::time::sleep(TokioDuration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(TokioDuration::from_millis(10)).await;
+
+    let second = client
+        .send_request(request(SipMethod::Options, uri, "full-queue-2", 2))
+        .await
+        .unwrap();
+    timeout(TokioDuration::from_secs(2), async {
+        while server.incoming_transaction_count() < 2 {
+            tokio::time::sleep(TokioDuration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    timeout(TokioDuration::from_millis(500), server.shutdown())
+        .await
+        .expect("shutdown must not wait for application event consumption");
+    first.terminate().await;
+    second.terminate().await;
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn timer_f_timeout_synthesizes_408() {
     let (_server, server_addr) = udp_agent().await;
     // Do not answer the request; the server agent remains bound only to avoid
