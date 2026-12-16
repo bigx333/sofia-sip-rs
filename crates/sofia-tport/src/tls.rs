@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 
 use rustls::pki_types::ServerName;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 use tracing::{debug, trace, warn};
@@ -31,6 +31,9 @@ struct TlsTransportInner {
     event_rx: Mutex<mpsc::Receiver<TransportMessage>>,
     stats: Arc<StatsInner>,
     closed: AtomicBool,
+    /// Broadcast to in-flight handshake tasks so shutdown cancels them even
+    /// when the peer never finishes the TLS handshake.
+    shutdown_tx: watch::Sender<bool>,
     accept_task: Mutex<Option<JoinHandle<()>>>,
     maintenance_task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -170,6 +173,9 @@ impl TlsTransport {
         if self.inner.closed.swap(true, Ordering::SeqCst) {
             return;
         }
+        // Cancels in-flight accept-loop handshakes before tearing down the
+        // tasks and the connection pool.
+        let _ = self.inner.shutdown_tx.send(true);
         for task in [
             self.inner.accept_task.lock().await.take(),
             self.inner.maintenance_task.lock().await.take(),
@@ -218,6 +224,7 @@ impl Drop for TlsTransportInner {
         // The accept and maintenance tasks hold only weak references to this
         // struct, so the last transport clone dropping reaches here: cancel
         // the tasks instead of leaking a bound listener.
+        let _ = self.shutdown_tx.send(true);
         if let Some(task) = self.accept_task.get_mut().as_ref() {
             task.abort();
         }
@@ -229,6 +236,7 @@ impl Drop for TlsTransportInner {
 
 fn new_inner(local_addr: SocketAddr, config: TportConfig) -> Arc<TlsTransportInner> {
     let (event_tx, event_rx) = mpsc::channel(config.channel_capacity.max(1));
+    let (shutdown_tx, _) = watch::channel(false);
     Arc::new(TlsTransportInner {
         local_addr,
         connections: Arc::new(Mutex::new(Default::default())),
@@ -236,6 +244,7 @@ fn new_inner(local_addr: SocketAddr, config: TportConfig) -> Arc<TlsTransportInn
         event_rx: Mutex::new(event_rx),
         stats: Arc::new(StatsInner::default()),
         closed: AtomicBool::new(false),
+        shutdown_tx,
         accept_task: Mutex::new(None),
         maintenance_task: Mutex::new(None),
         config,
@@ -309,11 +318,10 @@ async fn complete_client_tls_connection(
     register_tls_connection(inner, TlsStream::Client(stream), local_addr, remote_addr).await
 }
 
-async fn complete_accepted_tls_connection(
+async fn accept_tls_handshake(
     inner: &Arc<TlsTransportInner>,
     tcp: TcpStream,
-    remote_addr: SocketAddr,
-) -> Result<Arc<StreamConnection>> {
+) -> Result<(TlsStream<TcpStream>, SocketAddr)> {
     tcp.set_nodelay(true)?;
     let local_addr = tcp.local_addr()?;
     let server_config = inner
@@ -323,7 +331,7 @@ async fn complete_accepted_tls_connection(
         .ok_or(TportError::MissingTlsConfig { side: "server" })?;
     let acceptor = TlsAcceptor::from(server_config);
     let stream = acceptor.accept(tcp).await?;
-    register_tls_connection(inner, TlsStream::Server(stream), local_addr, remote_addr).await
+    Ok((TlsStream::Server(stream), local_addr))
 }
 
 fn spawn_accept_loop(listener: TcpListener, inner: &Arc<TlsTransportInner>) -> JoinHandle<()> {
@@ -336,6 +344,9 @@ fn spawn_accept_loop(listener: TcpListener, inner: &Arc<TlsTransportInner>) -> J
             let Some(inner) = weak.upgrade() else {
                 break;
             };
+            // Subscribe before checking `closed`: the receiver then observes
+            // any shutdown broadcast no matter how the two order.
+            let mut shutdown_rx = inner.shutdown_tx.subscribe();
             if inner.closed.load(Ordering::SeqCst) {
                 break;
             }
@@ -344,13 +355,36 @@ fn spawn_accept_loop(listener: TcpListener, inner: &Arc<TlsTransportInner>) -> J
                     trace!(%remote_addr, "accepted TCP connection for TLS handshake");
                     // The TLS handshake requires network round-trips. Run it
                     // in a per-connection task so a slow or stalled peer
-                    // cannot block acceptance of later connections.
+                    // cannot block acceptance of later connections. Shutdown
+                    // cancels the handshake through the watch channel, so a
+                    // peer that never completes the handshake cannot keep
+                    // its socket open past shutdown.
                     let inner = inner.clone();
                     tokio::spawn(async move {
-                        if let Err(error) =
-                            complete_accepted_tls_connection(&inner, stream, remote_addr).await
-                        {
-                            debug!(%remote_addr, %error, "TLS accept handshake failed");
+                        // Only the network handshake is cancellable: once it
+                        // completes, registration runs to completion outside
+                        // the `select` so a connection inserted into the pool
+                        // cannot be orphaned half-registered (the pool, not
+                        // the task, then owns its cleanup).
+                        let handshake = tokio::select! {
+                            result = accept_tls_handshake(&inner, stream) => Some(result),
+                            _ = shutdown_rx.changed() => None,
+                        };
+                        match handshake {
+                            Some(Ok((tls_stream, local_addr))) => {
+                                if let Err(error) =
+                                    register_tls_connection(&inner, tls_stream, local_addr, remote_addr)
+                                        .await
+                                {
+                                    debug!(%remote_addr, %error, "TLS accept registration failed");
+                                }
+                            }
+                            Some(Err(error)) => {
+                                debug!(%remote_addr, %error, "TLS accept handshake failed");
+                            }
+                            None => {
+                                trace!(%remote_addr, "TLS accept handshake cancelled by shutdown");
+                            }
                         }
                     });
                 }

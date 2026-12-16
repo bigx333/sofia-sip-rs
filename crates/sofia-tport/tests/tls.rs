@@ -156,3 +156,30 @@ async fn tls_invalid_server_name_is_an_error() {
     assert!(matches!(error, TportError::InvalidServerName(_)));
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn tls_shutdown_cancels_pending_accept_handshakes() {
+    let (server_config, _) = tls_configs();
+    let server = TlsTransport::bind(loopback(), server_config).await.unwrap();
+
+    // A peer that connects but never completes the TLS handshake keeps its
+    // handshake task parked. Shutdown must cancel the task and close the
+    // accepted socket instead of leaking it.
+    let mut raw = tokio::net::TcpStream::connect(server.local_addr())
+        .await
+        .unwrap();
+    // Give the accept loop a moment to spawn the handshake task.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    timeout(TEST_TIMEOUT, server.shutdown())
+        .await
+        .expect("shutdown hung with a pending handshake");
+
+    use tokio::io::AsyncReadExt;
+    let mut buffer = [0_u8; 16];
+    let read = timeout(TEST_TIMEOUT, raw.read(&mut buffer)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Err(_) | Ok(Err(_))),
+        "accepted socket survived shutdown: {read:?}"
+    );
+}

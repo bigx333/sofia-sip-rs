@@ -12,7 +12,7 @@ use rustls::pki_types::ServerName;
 use sofia_msg::MessageParser;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 use tokio_tungstenite::tungstenite::client::ClientRequestBuilder;
@@ -65,6 +65,9 @@ struct WsTransportInner {
     event_rx: Mutex<mpsc::Receiver<TransportMessage>>,
     stats: Arc<StatsInner>,
     closed: AtomicBool,
+    /// Broadcast to in-flight handshake tasks so shutdown cancels them even
+    /// when the peer never finishes the handshake.
+    shutdown_tx: watch::Sender<bool>,
     accept_task: Mutex<Option<JoinHandle<()>>>,
     maintenance_task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -253,6 +256,9 @@ impl WsTransport {
         if self.inner.closed.swap(true, Ordering::SeqCst) {
             return;
         }
+        // Cancels in-flight accept-loop handshakes before tearing down the
+        // tasks and the connection pool.
+        let _ = self.inner.shutdown_tx.send(true);
         for task in [
             self.inner.accept_task.lock().await.take(),
             self.inner.maintenance_task.lock().await.take(),
@@ -309,6 +315,7 @@ impl Drop for WsTransportInner {
         // The accept and maintenance tasks hold only weak references to this
         // struct, so the last transport clone dropping reaches here: cancel
         // the tasks instead of leaking a bound listener.
+        let _ = self.shutdown_tx.send(true);
         if let Some(task) = self.accept_task.get_mut().as_ref() {
             task.abort();
         }
@@ -324,6 +331,7 @@ fn new_inner(
     config: TportConfig,
 ) -> Arc<WsTransportInner> {
     let (event_tx, event_rx) = mpsc::channel(config.channel_capacity.max(1));
+    let (shutdown_tx, _) = watch::channel(false);
     Arc::new(WsTransportInner {
         protocol,
         local_addr,
@@ -332,6 +340,7 @@ fn new_inner(
         event_rx: Mutex::new(event_rx),
         stats: Arc::new(StatsInner::default()),
         closed: AtomicBool::new(false),
+        shutdown_tx,
         accept_task: Mutex::new(None),
         maintenance_task: Mutex::new(None),
         config,
@@ -570,17 +579,25 @@ async fn establish_client_connection(
     }
 }
 
-async fn establish_accepted_connection(
+enum AcceptedWebSocket {
+    Plain(WebSocketStream<TcpStream>),
+    Secure(WebSocketStream<TlsStream<TcpStream>>),
+}
+
+/// Performs the network handshake for an accepted connection. Registration
+/// is deliberately separate: it runs outside any shutdown-cancellable
+/// `select` so a connection inserted into the pool cannot be orphaned
+/// half-registered.
+async fn accept_ws_handshake(
     inner: &Arc<WsTransportInner>,
     tcp: TcpStream,
-    remote_addr: SocketAddr,
-) -> Result<Arc<WsConnection>> {
+) -> Result<(AcceptedWebSocket, SocketAddr)> {
     tcp.set_nodelay(true)?;
     let local_addr = tcp.local_addr()?;
     match inner.protocol {
         TransportProtocol::Ws => {
             let websocket = accept_websocket(tcp).await?;
-            register_ws_connection(inner, websocket, local_addr, remote_addr).await
+            Ok((AcceptedWebSocket::Plain(websocket), local_addr))
         }
         TransportProtocol::Wss => {
             let server_config = inner
@@ -592,7 +609,7 @@ async fn establish_accepted_connection(
             let tls = acceptor.accept(tcp).await?;
             let stream = TlsStream::Server(tls);
             let websocket = accept_websocket(stream).await?;
-            register_ws_connection(inner, websocket, local_addr, remote_addr).await
+            Ok((AcceptedWebSocket::Secure(websocket), local_addr))
         }
         other => Err(TportError::UnsupportedProtocol(other.to_string())),
     }
@@ -744,6 +761,9 @@ fn spawn_accept_loop(listener: TcpListener, inner: &Arc<WsTransportInner>) -> Jo
             let Some(inner) = weak.upgrade() else {
                 break;
             };
+            // Subscribe before checking `closed`: the receiver then observes
+            // any shutdown broadcast no matter how the two order.
+            let mut shutdown_rx = inner.shutdown_tx.subscribe();
             if inner.closed.load(Ordering::SeqCst) {
                 break;
             }
@@ -753,12 +773,43 @@ fn spawn_accept_loop(listener: TcpListener, inner: &Arc<WsTransportInner>) -> Jo
                     // TLS and WebSocket handshakes require network
                     // round-trips. Run them in a per-connection task so a
                     // slow or stalled peer cannot block later accepts.
+                    // Shutdown cancels the handshake through the watch
+                    // channel, so a peer that never completes it cannot keep
+                    // its socket open past shutdown.
                     let inner = inner.clone();
                     tokio::spawn(async move {
-                        if let Err(error) =
-                            establish_accepted_connection(&inner, stream, remote_addr).await
-                        {
-                            debug!(%remote_addr, %error, "WebSocket accept handshake failed");
+                        // Only the network handshake is cancellable: once it
+                        // completes, registration runs to completion outside
+                        // the `select` so the pool, not the task, owns the
+                        // connection's cleanup.
+                        let handshake = tokio::select! {
+                            result = accept_ws_handshake(&inner, stream) => Some(result),
+                            _ = shutdown_rx.changed() => None,
+                        };
+                        let registered = match handshake {
+                            Some(Ok((AcceptedWebSocket::Plain(websocket), local_addr))) => {
+                                Some(
+                                    register_ws_connection(&inner, websocket, local_addr, remote_addr)
+                                        .await,
+                                )
+                            }
+                            Some(Ok((AcceptedWebSocket::Secure(websocket), local_addr))) => {
+                                Some(
+                                    register_ws_connection(&inner, websocket, local_addr, remote_addr)
+                                        .await,
+                                )
+                            }
+                            Some(Err(error)) => {
+                                debug!(%remote_addr, %error, "WebSocket accept handshake failed");
+                                None
+                            }
+                            None => {
+                                trace!(%remote_addr, "WebSocket accept handshake cancelled by shutdown");
+                                None
+                            }
+                        };
+                        if let Some(Err(error)) = registered {
+                            debug!(%remote_addr, %error, "WebSocket accept registration failed");
                         }
                     });
                 }
