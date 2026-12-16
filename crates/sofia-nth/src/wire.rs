@@ -273,6 +273,24 @@ fn transfer_encoding_items(headers: &[RawHeader]) -> Vec<Vec<u8>> {
     items
 }
 
+fn expect_continue_requested(head: &HeadScan) -> bool {
+    if head.is_status {
+        return false;
+    }
+    let Some((_, _, version)) = split_first_line(&head.first_line) else {
+        return false;
+    };
+    if !version.eq_ignore_ascii_case(b"HTTP/1.1") {
+        return false;
+    }
+    header_values(&head.headers, b"Expect").any(|value| {
+        value
+            .split(|byte| *byte == b',')
+            .map(trim_lws)
+            .any(|item| item.eq_ignore_ascii_case(b"100-continue"))
+    })
+}
+
 fn first_transfer_coding_is_identity(items: &[Vec<u8>]) -> bool {
     match items.first() {
         Some(first) => first.eq_ignore_ascii_case(b"identity"),
@@ -571,6 +589,15 @@ impl WireParser {
     /// Number of unconsumed bytes currently buffered.
     pub(crate) fn buffered_len(&self) -> usize {
         self.buffer.len()
+    }
+
+    /// Whether a complete pending request head asks for `100 Continue` while
+    /// its body has not yet been fully received.
+    pub(crate) fn pending_expect_continue(&self) -> Result<bool> {
+        let Some(head) = scan_head(&self.buffer, false)? else {
+            return Ok(false);
+        };
+        Ok(expect_continue_requested(&head))
     }
 
     /// Extracts the next request, if one is complete.

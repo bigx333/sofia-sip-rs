@@ -721,6 +721,34 @@ async fn head_and_no_content_responses_have_no_wire_body() {
 }
 
 #[tokio::test]
+async fn expect_continue_receives_interim_response_before_upload() {
+    let server = start_core_server().await.unwrap();
+    let mut stream = TcpStream::connect(server.local_addr()).await.unwrap();
+    stream
+        .write_all(
+            b"POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 9\r\nExpect: 100-continue\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    stream.flush().await.unwrap();
+
+    let interim = read_raw_request_head(&mut stream).await;
+    assert!(interim.starts_with(b"HTTP/1.1 100 Continue\r\n\r\n"));
+
+    stream.write_all(b"post-body").await.unwrap();
+    stream.flush().await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 200"));
+    assert!(response.ends_with(b"POST:post-body"));
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn http10_replies_do_not_use_chunked_encoding() {
     let server = start_core_server().await.unwrap();
 

@@ -29,6 +29,7 @@ use crate::wire::{valid_http_field_value, validate_encoded_headers, WireMessage,
 
 const HEAD_LIMIT: usize = 64 * 1024;
 const READ_BUFFER_SIZE: usize = 16 * 1024;
+const CONTINUE_RESPONSE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
 fn message_limit(max_body_size: usize) -> usize {
     max_body_size.saturating_add(HEAD_LIMIT)
@@ -443,6 +444,7 @@ async fn read_one_request(
 
     let mut buffer = [0_u8; READ_BUFFER_SIZE];
     let deadline = tokio::time::Instant::now() + state.config.request_timeout;
+    let mut continue_sent = false;
     loop {
         let event = tokio::time::timeout_at(deadline, async {
             tokio::select! {
@@ -469,6 +471,11 @@ async fn read_one_request(
         parser.feed(&buffer[..event])?;
         if let Some(message) = parser.next_request(false)? {
             return Ok(Incoming::Message(message));
+        }
+        if !continue_sent && parser.pending_expect_continue()? {
+            stream.write_all(CONTINUE_RESPONSE).await?;
+            stream.flush().await?;
+            continue_sent = true;
         }
     }
 }
