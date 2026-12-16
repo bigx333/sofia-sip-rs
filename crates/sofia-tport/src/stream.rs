@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use sofia_msg::{MessageParser, RawMessage};
+use sofia_msg::{MessageParser, RawMessage, StartLine};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
@@ -130,8 +130,47 @@ fn is_keepalive_whitespace(byte: u8) -> bool {
     matches!(byte, b'\r' | b'\n' | b' ' | b'\t')
 }
 
+/// Approximate wire size of a parsed message. Header values are stored
+/// unfolded by the parser, so the exact consumed byte count is not
+/// recoverable; the dominant attacker-controlled terms (body and header
+/// content) are preserved, which is what a size guardrail needs.
+fn approx_wire_size(message: &RawMessage) -> usize {
+    let start_line = match &message.start_line {
+        StartLine::Request {
+            method,
+            target,
+            version,
+        } => method.len() + target.len() + version.len() + 4,
+        StartLine::Status {
+            version, reason, ..
+        } => version.len() + reason.len() + 9,
+    };
+    let headers: usize = message
+        .headers
+        .iter()
+        .chain(message.trailers.iter())
+        .map(|header| header.name.len() + header.value.len() + 4)
+        .sum();
+    start_line + headers + message.body.len() + 2
+}
+
+/// Emits messages one at a time, enforcing the configured maximum message
+/// size on complete messages. Returns `false` when the connection must be
+/// dropped: either the event receiver is gone or a complete message exceeded
+/// the size limit (the parser's own limit only covers incomplete buffered
+/// messages).
 async fn emit_messages(messages: Vec<RawMessage>, context: &StreamReaderContext) -> bool {
     for message in messages {
+        if approx_wire_size(&message) > context.max_message_size {
+            context.stats.record_recv_error();
+            warn!(
+                protocol = %context.protocol,
+                remote = %context.remote_addr,
+                max = context.max_message_size,
+                "dropping connection after oversized complete message"
+            );
+            return false;
+        }
         context.stats.record_recv_message();
         let event = TransportMessage {
             protocol: context.protocol,

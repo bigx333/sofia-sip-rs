@@ -11,7 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 
-use common::{http_pipelined_pair, loopback, sip_invite, sip_ok, TEST_TIMEOUT};
+use common::{http_pipelined_pair, loopback, sip_invite, sip_message_with_body, sip_ok, TEST_TIMEOUT};
+use futures_util::FutureExt;
 
 #[tokio::test]
 async fn tcp_fragmented_sip_message_is_reassembled() {
@@ -409,4 +410,47 @@ async fn tcp_drop_without_shutdown_releases_listener() {
     }
     let rebound = rebound.expect("listener port leaked after transport drop");
     rebound.shutdown().await;
+}
+
+#[tokio::test]
+async fn tcp_oversized_complete_message_drops_connection() {
+    // The parser's size limit only covers messages buffered while
+    // incomplete; a message delivered whole in one read must still be
+    // rejected, and the connection dropped rather than emit it.
+    let config = TportConfig {
+        max_message_size: 256,
+        ..TportConfig::default()
+    };
+    let server = TcpTransport::bind(loopback(), config).await.unwrap();
+    let mut raw = TcpStream::connect(server.local_addr()).await.unwrap();
+
+    // Control: a message within the limit is delivered.
+    raw.write_all(&sip_invite("tcp-size-ok")).await.unwrap();
+    let control = timeout(TEST_TIMEOUT, server.recv())
+        .await
+        .expect("control message missing")
+        .unwrap();
+    assert_eq!(
+        control.message.header(b"call-id").unwrap().value,
+        b"tcp-size-ok"
+    );
+
+    // A single write completes this oversized message in one parser pass.
+    let body = vec![b'x'; 2048];
+    raw.write_all(&sip_message_with_body("tcp-size-big", &body))
+        .await
+        .unwrap();
+
+    let mut extra = vec![0_u8; 64];
+    let read = timeout(TEST_TIMEOUT, raw.read(&mut extra)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Err(_) | Ok(Err(_))),
+        "oversized-message connection was not dropped: {read:?}"
+    );
+    assert!(
+        server.recv().now_or_never().is_none(),
+        "oversized complete message was emitted"
+    );
+
+    server.shutdown().await;
 }
