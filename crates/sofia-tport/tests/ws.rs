@@ -243,3 +243,55 @@ async fn ws_multiple_frames_over_one_connection() {
     server.shutdown().await;
     client.shutdown().await;
 }
+
+#[tokio::test]
+async fn ws_virtual_hosts_on_one_socket_use_separate_connections() {
+    // Two virtual hosts resolving to the same socket must not share one
+    // upgrade: messages for the second host would travel the first host's
+    // connection otherwise.
+    let server = WsTransport::bind(loopback(), TportConfig::default())
+        .await
+        .unwrap();
+    let target = server.local_addr();
+    let client = WsTransport::connect(target, TportConfig::default())
+        .await
+        .unwrap();
+
+    // `connect` itself pooled one connection upgraded without a server name;
+    // each distinct virtual host adds its own rather than sharing it.
+    client
+        .send_to(target, Some("a.example.com"), sip_invite("ws-vhost-a"))
+        .await
+        .unwrap();
+    client
+        .send_to(target, Some("b.example.com"), sip_invite("ws-vhost-b"))
+        .await
+        .unwrap();
+    assert_eq!(client.connection_count().await, 3);
+
+    // Repeated sends for an already-upgraded host reuse its connection, as
+    // does a send without a server name for the original one.
+    client
+        .send_to(target, Some("a.example.com"), sip_invite("ws-vhost-a2"))
+        .await
+        .unwrap();
+    client
+        .send_to(target, None, sip_invite("ws-vhost-none"))
+        .await
+        .unwrap();
+    assert_eq!(client.connection_count().await, 3);
+
+    for expected in ["ws-vhost-a", "ws-vhost-b"] {
+        let message = timeout(TEST_TIMEOUT, server.recv())
+            .await
+            .expect("virtual-host message missing")
+            .unwrap();
+        assert_eq!(
+            message.message.header(b"call-id").unwrap().value,
+            expected.as_bytes()
+        );
+    }
+
+    client.shutdown().await;
+    server.shutdown().await;
+}

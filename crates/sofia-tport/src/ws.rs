@@ -31,13 +31,22 @@ use crate::TransportProtocol;
 
 type WsSink = Pin<Box<dyn Sink<Message, Error = WsError> + Send + 'static>>;
 type WsStream = Pin<Box<dyn Stream<Item = std::result::Result<Message, WsError>> + Send + 'static>>;
-type WsConnectionMap = HashMap<SocketAddr, Arc<WsConnection>>;
+/// Pool key: peer address plus the authority the connection was upgraded
+/// with. `None` marks an accepted connection, which any send may reuse: once
+/// the RFC 7118 upgrade completes the connection is a symmetric pipe and the
+/// virtual-host choice only concerned the peer reaching us. Outbound
+/// connections are reused only for the authority their upgrade carried —
+/// two virtual hosts can share one socket address, and sending the second
+/// host's messages down the first host's upgrade misroutes them.
+type WsKey = (SocketAddr, Option<String>);
+type WsConnectionMap = HashMap<WsKey, Arc<WsConnection>>;
 type WsConnections = Arc<Mutex<WsConnectionMap>>;
 
 static NEXT_WS_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 
 struct WsConnection {
     id: u64,
+    key: WsKey,
     sink: Arc<Mutex<WsSink>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
     last_activity: Arc<Mutex<Instant>>,
@@ -77,6 +86,7 @@ struct WsReaderContext {
     protocol: TransportProtocol,
     local_addr: SocketAddr,
     remote_addr: SocketAddr,
+    key: WsKey,
     config: TportConfig,
     events: mpsc::Sender<TransportMessage>,
     stats: Arc<StatsInner>,
@@ -216,7 +226,7 @@ impl WsTransport {
             }
             Err(error) => {
                 self.inner.stats.record_send_error();
-                close_ws_connection(&self.inner.connections, target, &connection).await;
+                close_ws_connection(&self.inner.connections, &connection).await;
                 Err(error)
             }
         }
@@ -247,7 +257,12 @@ impl WsTransport {
 
     /// Returns true if a connection is currently pooled for `target`.
     pub async fn has_connection(&self, target: SocketAddr) -> bool {
-        self.inner.connections.lock().await.contains_key(&target)
+        self.inner
+            .connections
+            .lock()
+            .await
+            .keys()
+            .any(|(address, _)| *address == target)
     }
 
     /// Closes the listener and all pooled WebSocket connections. The
@@ -287,17 +302,32 @@ impl WsTransport {
         target: SocketAddr,
         server_name: Option<&str>,
     ) -> Result<Arc<WsConnection>> {
-        if let Some(connection) = self.inner.connections.lock().await.get(&target).cloned() {
+        let key = (target, Some(authority_key(target, server_name)));
+        // An outbound connection is reused only for the authority its
+        // upgrade carried; an accepted connection (the `None` key) is a
+        // symmetric pipe any send may reuse.
+        let pooled = {
+            let guard = self.inner.connections.lock().await;
+            guard
+                .get(&key)
+                .or_else(|| guard.get(&(target, None)))
+                .cloned()
+        };
+        if let Some(connection) = pooled {
             return Ok(connection);
         }
 
         let stream = TcpStream::connect(target).await?;
-        let guard = self.inner.connections.lock().await;
-        if let Some(connection) = guard.get(&target).cloned() {
-            drop(guard);
+        let pooled = {
+            let guard = self.inner.connections.lock().await;
+            guard
+                .get(&key)
+                .or_else(|| guard.get(&(target, None)))
+                .cloned()
+        };
+        if let Some(connection) = pooled {
             return Ok(connection);
         }
-        drop(guard);
         establish_client_connection(&self.inner, stream, target, server_name).await
     }
 }
@@ -367,20 +397,17 @@ async fn start_maintenance(inner: &Arc<WsTransportInner>) {
             let Some(connections) = connections.upgrade() else {
                 break;
             };
-            let entries: Vec<(SocketAddr, Arc<WsConnection>)> = connections
-                .lock()
-                .await
-                .iter()
-                .map(|(addr, connection)| (*addr, connection.clone()))
-                .collect();
-            for (remote_addr, connection) in entries {
+            let entries: Vec<Arc<WsConnection>> =
+                connections.lock().await.values().cloned().collect();
+            for connection in entries {
+                let remote_addr = connection.key.0;
                 let now = Instant::now();
                 let last_activity = *connection.last_activity.lock().await;
                 if config
                     .idle_timeout
                     .is_some_and(|timeout| now.duration_since(last_activity) >= timeout)
                 {
-                    close_ws_connection(&connections, remote_addr, &connection).await;
+                    close_ws_connection(&connections, &connection).await;
                     continue;
                 }
                 if config
@@ -399,7 +426,7 @@ async fn start_maintenance(inner: &Arc<WsTransportInner>) {
                         Err(error) => {
                             stats.record_send_error();
                             warn!(%remote_addr, %error, "WebSocket keepalive ping failed");
-                            close_ws_connection(&connections, remote_addr, &connection).await;
+                            close_ws_connection(&connections, &connection).await;
                         }
                     }
                 }
@@ -468,6 +495,28 @@ where
         .map_err(TportError::WebSocket)
 }
 
+/// The pool authority identity for an outbound connection: the server name
+/// when given, otherwise the target IP — matching what the upgrade request
+/// carries in its `Host` header. Names are case-insensitive per DNS.
+fn authority_key(target: SocketAddr, server_name: Option<&str>) -> String {
+    match server_name {
+        Some(name) if !name.is_empty() => name.to_lowercase(),
+        _ => target.ip().to_string(),
+    }
+}
+
+/// Brackets a host literal for use in a URI authority. `SocketAddr` display
+/// output is already bracketed, but a bare IPv6 server name is not.
+fn bracket_ipv6_host(name: &str) -> String {
+    if name.starts_with('[') {
+        name.to_owned()
+    } else if name.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{name}]")
+    } else {
+        name.to_owned()
+    }
+}
+
 fn websocket_uri(
     protocol: TransportProtocol,
     target: SocketAddr,
@@ -483,7 +532,7 @@ fn websocket_uri(
     // name when one is known: endpoints behind virtual hosts reject a bare
     // resolved IP. `SocketAddr` already formats IPv6 with brackets.
     let authority = match server_name {
-        Some(name) if !name.is_empty() => format!("{name}:{}", target.port()),
+        Some(name) if !name.is_empty() => format!("{}:{}", bracket_ipv6_host(name), target.port()),
         _ => target.to_string(),
     };
     let path = if path.starts_with('/') {
@@ -511,6 +560,7 @@ async fn register_ws_connection<S>(
     websocket: WebSocketStream<S>,
     local_addr: SocketAddr,
     remote_addr: SocketAddr,
+    key: WsKey,
 ) -> Result<Arc<WsConnection>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -526,16 +576,17 @@ where
     let last_activity = Arc::new(Mutex::new(Instant::now()));
     let connection = Arc::new(WsConnection {
         id: connection_id,
+        key: key.clone(),
         sink: writer,
         reader_task: Mutex::new(None),
         last_activity: last_activity.clone(),
     });
     {
         let mut guard = inner.connections.lock().await;
-        if let Some(existing) = guard.get(&remote_addr) {
+        if let Some(existing) = guard.get(&key) {
             return Ok(existing.clone());
         }
-        guard.insert(remote_addr, connection.clone());
+        guard.insert(key.clone(), connection.clone());
     }
 
     let events = inner
@@ -548,6 +599,7 @@ where
         protocol: inner.protocol,
         local_addr,
         remote_addr,
+        key: key.clone(),
         config: inner.config.clone(),
         events,
         stats: inner.stats.clone(),
@@ -559,7 +611,7 @@ where
     // A shutdown that interleaved with registration must not leak the
     // connection: close it explicitly if the transport is now closed.
     if inner.closed.load(Ordering::SeqCst) {
-        close_ws_connection(&inner.connections, remote_addr, &connection).await;
+        close_ws_connection(&inner.connections, &connection).await;
         return Err(TportError::Closed);
     }
     Ok(connection)
@@ -579,11 +631,12 @@ async fn establish_client_connection(
         server_name,
         &inner.config.websocket_path,
     )?;
+    let key = (remote_addr, Some(authority_key(remote_addr, server_name)));
     match inner.protocol {
         TransportProtocol::Ws => {
             let (websocket, response) = client_async(request, tcp).await?;
             validate_negotiated_subprotocol(&response)?;
-            register_ws_connection(inner, websocket, local_addr, remote_addr).await
+            register_ws_connection(inner, websocket, local_addr, remote_addr, key).await
         }
         TransportProtocol::Wss => {
             let client_config = inner
@@ -600,7 +653,7 @@ async fn establish_client_connection(
             let stream = TlsStream::Client(tls);
             let (websocket, response) = client_async(request, stream).await?;
             validate_negotiated_subprotocol(&response)?;
-            register_ws_connection(inner, websocket, local_addr, remote_addr).await
+            register_ws_connection(inner, websocket, local_addr, remote_addr, key).await
         }
         other => Err(TportError::UnsupportedProtocol(other.to_string())),
     }
@@ -687,10 +740,10 @@ async fn ws_read_loop(
     if let Some(connections) = context.connections.upgrade() {
         let mut guard = connections.lock().await;
         if guard
-            .get(&context.remote_addr)
+            .get(&context.key)
             .is_some_and(|connection| connection.id == context.connection_id)
         {
-            guard.remove(&context.remote_addr);
+            guard.remove(&context.key);
         }
     }
 }
@@ -745,18 +798,14 @@ async fn write_ws_message(
     Ok(())
 }
 
-async fn close_ws_connection(
-    connections: &WsConnections,
-    remote_addr: SocketAddr,
-    connection: &Arc<WsConnection>,
-) {
+async fn close_ws_connection(connections: &WsConnections, connection: &Arc<WsConnection>) {
     {
         let mut guard = connections.lock().await;
         if guard
-            .get(&remote_addr)
+            .get(&connection.key)
             .is_some_and(|existing| existing.id == connection.id)
         {
-            guard.remove(&remote_addr);
+            guard.remove(&connection.key);
         }
     }
     if let Some(task) = connection.reader_task.lock().await.as_ref() {
@@ -817,12 +866,24 @@ fn spawn_accept_loop(listener: TcpListener, inner: &Arc<WsTransportInner>) -> Jo
                         };
                         let registered = match handshake {
                             Some(Ok((AcceptedWebSocket::Plain(websocket), local_addr))) => Some(
-                                register_ws_connection(&inner, *websocket, local_addr, remote_addr)
-                                    .await,
+                                register_ws_connection(
+                                    &inner,
+                                    *websocket,
+                                    local_addr,
+                                    remote_addr,
+                                    (remote_addr, None),
+                                )
+                                .await,
                             ),
                             Some(Ok((AcceptedWebSocket::Secure(websocket), local_addr))) => Some(
-                                register_ws_connection(&inner, *websocket, local_addr, remote_addr)
-                                    .await,
+                                register_ws_connection(
+                                    &inner,
+                                    *websocket,
+                                    local_addr,
+                                    remote_addr,
+                                    (remote_addr, None),
+                                )
+                                .await,
                             ),
                             Some(Err(error)) => {
                                 debug!(%remote_addr, %error, "WebSocket accept handshake failed");
@@ -884,5 +945,35 @@ mod tests {
         let target: SocketAddr = "[::1]:5060".parse().unwrap();
         let uri = websocket_uri(TransportProtocol::Ws, target, None, "/").unwrap();
         assert_eq!(uri, "ws://[::1]:5060/");
+    }
+
+    #[test]
+    fn websocket_uri_brackets_ipv6_server_names() {
+        // A bare IPv6 literal as server name must be bracketed or the
+        // authority cannot parse and the upgrade never starts.
+        let target: SocketAddr = "[::1]:5060".parse().unwrap();
+        let uri = websocket_uri(TransportProtocol::Wss, target, Some("::1"), "/").unwrap();
+        assert_eq!(uri, "wss://[::1]:5060/");
+        let uri = websocket_uri(TransportProtocol::Wss, target, Some("[::1]"), "/").unwrap();
+        assert_eq!(uri, "wss://[::1]:5060/");
+    }
+
+    #[test]
+    fn authority_key_distinguishes_virtual_hosts() {
+        let target: SocketAddr = "127.0.0.1:5060".parse().unwrap();
+        assert_eq!(authority_key(target, None), "127.0.0.1");
+        assert_eq!(
+            authority_key(target, Some("a.example.com")),
+            "a.example.com"
+        );
+        // DNS names are case-insensitive: the pool key normalizes case.
+        assert_eq!(
+            authority_key(target, Some("A.Example.COM")),
+            "a.example.com"
+        );
+        assert_ne!(
+            authority_key(target, Some("a.example.com")),
+            authority_key(target, Some("b.example.com"))
+        );
     }
 }
