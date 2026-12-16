@@ -53,6 +53,16 @@ fn answers_for(question_name: &str, qtype: RecordType) -> Vec<ResourceRecord> {
                 target: "loopback.dig.test.".to_owned(),
             },
         )],
+        (RecordType::Srv, "_sip._tcp.dig.test.") => vec![ResourceRecord::new(
+            "_sip._tcp.dig.test.",
+            60,
+            RData::Srv {
+                priority: 10,
+                weight: 100,
+                port: 5071,
+                target: "loopback.dig.test.".to_owned(),
+            },
+        )],
         (RecordType::A, "loopback.dig.test.") => vec![ResourceRecord::new(
             "loopback.dig.test.",
             60,
@@ -162,6 +172,23 @@ async fn srv_flag_skips_naptr_but_still_resolves_srv_targets() {
         "stdout: {text}"
     );
     assert!(!text.contains("IN NAPTR"), "stdout: {text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_transport_skips_unrelated_naptr_records() {
+    let (dns, dns_task) = spawn_mock_dns().await;
+    let args = vec![
+        "--dns".to_owned(),
+        dns.to_string(),
+        "sip:dig.test;transport=tcp".to_owned(),
+    ];
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), run_sip_dig(&args))
+        .await
+        .expect("sip-dig timed out");
+    dns_task.abort();
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "\t1 1.000 tcp 5071 127.0.0.1\n");
 }
 
 #[test]

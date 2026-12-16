@@ -552,7 +552,7 @@ pub async fn execute_with_resolver(
     let mut stdout = String::new();
     let mut stderr = String::new();
     let mut exit_code = 0;
-    let resolution = resolution_options(options);
+    let base_resolution = resolution_options(options);
 
     for input in &options.uris {
         if multiple {
@@ -570,10 +570,22 @@ pub async fn execute_with_resolver(
         };
 
         let numeric_host = target.host.parse::<IpAddr>().is_ok();
-        if options.print_records && options.naptr && target.port.is_none() && !numeric_host {
+        if options.print_records
+            && options.naptr
+            && target.port.is_none()
+            && target.transport.is_none()
+            && !numeric_host
+        {
             print_naptr_records(resolver, &target, &mut stdout).await;
         }
 
+        let resolution = if target.transport.is_some() {
+            // RFC 3263 skips NAPTR when the URI explicitly selects a
+            // transport; start at the transport-specific SRV lookup instead.
+            base_resolution.clone().naptr(false)
+        } else {
+            base_resolution.clone()
+        };
         match resolver
             .resolve_target_with_options(&target, &resolution)
             .await
