@@ -93,6 +93,20 @@ fn response_close(response: &NthResponse) -> bool {
         .any(|connection| connection.contains_token(b"close"))
 }
 
+async fn read_raw_request_head(stream: &mut TcpStream) -> Vec<u8> {
+    let mut request = Vec::new();
+    let mut buffer = [0_u8; 1024];
+    loop {
+        let read = stream.read(&mut buffer).await.unwrap();
+        assert_ne!(read, 0, "peer closed before completing the request head");
+        request.extend_from_slice(&buffer[..read]);
+        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+            return request;
+        }
+        assert!(request.len() < 16 * 1024, "request head is unreasonably large");
+    }
+}
+
 async fn exercise_methods_bodies_and_chunking(client: &NthClient, base: &str) {
     let response = client.get(format!("{base}/echo")).await.unwrap();
     assert_eq!(response.status(), Some(200));
@@ -241,6 +255,40 @@ async fn persistent_connection_is_reused_and_close_tears_it_down() {
 
     engine.shutdown().await;
     server.shutdown().await;
+}
+
+#[tokio::test]
+async fn idempotent_request_is_retried_when_idle_keepalive_connection_closed() {
+    let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let server_accepted = accepted.clone();
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            server_accepted.fetch_add(1, Ordering::SeqCst);
+            read_raw_request_head(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+            stream.flush().await.unwrap();
+            // The first response intentionally omits Connection: close but
+            // the peer still closes the idle connection, as servers may do.
+        }
+    });
+
+    let client = NthClient::new(client_config());
+    let url = format!("http://{address}/");
+    assert_eq!(client.get(&url).await.unwrap().body().as_ref(), b"ok");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(client.get(&url).await.unwrap().body().as_ref(), b"ok");
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+
+    client.shutdown().await;
+    server.await.unwrap();
 }
 
 #[tokio::test]

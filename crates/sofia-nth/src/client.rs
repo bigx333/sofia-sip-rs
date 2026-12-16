@@ -643,6 +643,26 @@ fn response_requires_close(message: &HttpMessage, close_delimited: bool) -> bool
     matches!(version, Some(HttpVersion::Http10)) && !connection_contains(message, b"keep-alive")
 }
 
+fn method_is_idempotent(method: &HttpMethod) -> bool {
+    matches!(
+        method,
+        HttpMethod::Get
+            | HttpMethod::Head
+            | HttpMethod::Options
+            | HttpMethod::Put
+            | HttpMethod::Delete
+            | HttpMethod::Trace
+    )
+}
+
+fn retrying_stale_connection_is_safe(method: &HttpMethod, error: &NthError) -> bool {
+    method_is_idempotent(method)
+        && matches!(
+            error,
+            NthError::ConnectionClosed | NthError::Io(_) | NthError::Tls(_)
+        )
+}
+
 async fn read_response<S>(
     stream: &mut S,
     method: &HttpMethod,
@@ -711,6 +731,27 @@ where
     }
 }
 
+async fn write_and_read_response(
+    connection: &mut PooledConnection,
+    wire: &[u8],
+    method: &HttpMethod,
+) -> Result<(NthResponse, bool)> {
+    if let Err(error) = connection.stream.write_all(wire).await {
+        trace!(%error, "client request write failed");
+        return Err(error.into());
+    }
+    if let Err(error) = connection.stream.flush().await {
+        trace!(%error, "client request flush failed");
+        return Err(error.into());
+    }
+    read_response(
+        &mut connection.stream,
+        method,
+        MAX_RESPONSE_BODY_SIZE,
+    )
+    .await
+}
+
 fn proxy_endpoint(config: &NthClientConfig) -> Result<Option<Endpoint>> {
     let Some(proxy) = &config.default_proxy else {
         return Ok(None);
@@ -762,24 +803,29 @@ async fn single_exchange(
     let request_will_close = close || connection_contains(&message, b"close");
     let wire = message.encode();
 
-    let mut connection = match inner.checkout(&key).await? {
-        Some(connection) => connection,
-        None => PooledConnection {
-            stream: connect_target(&target, proxy.as_ref(), &inner.config).await?,
-        },
+    let (mut connection, reused_connection) = match inner.checkout(&key).await? {
+        Some(connection) => (connection, true),
+        None => (
+            PooledConnection {
+                stream: connect_target(&target, proxy.as_ref(), &inner.config).await?,
+            },
+            false,
+        ),
     };
 
-    if let Err(error) = connection.stream.write_all(&wire).await {
-        trace!(%error, "client request write failed");
-        return Err(error.into());
-    }
-    if let Err(error) = connection.stream.flush().await {
-        trace!(%error, "client request flush failed");
-        return Err(error.into());
-    }
-
-    let (response, reusable) =
-        read_response(&mut connection.stream, &method, MAX_RESPONSE_BODY_SIZE).await?;
+    let first_attempt = write_and_read_response(&mut connection, &wire, &method).await;
+    let (response, reusable, connection) = match first_attempt {
+        Ok((response, reusable)) => (response, reusable, connection),
+        Err(error) if reused_connection && retrying_stale_connection_is_safe(&method, &error) => {
+            trace!(%error, "retrying idempotent request on a fresh connection");
+            let mut fresh = PooledConnection {
+                stream: connect_target(&target, proxy.as_ref(), &inner.config).await?,
+            };
+            let (response, reusable) = write_and_read_response(&mut fresh, &wire, &method).await?;
+            (response, reusable, fresh)
+        }
+        Err(error) => return Err(error),
+    };
     if reusable && inner.config.keep_alive && !request_will_close {
         inner.return_connection(key, connection).await;
     }
