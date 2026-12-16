@@ -8,6 +8,16 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bytes = { workspace = true }
+futures-util = { workspace = true, features = ["sink"] }
+rcgen = { workspace = true }
+rustls = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
+tracing = { workspace = true }
+webpki-roots = { workspace = true }
 sofia-http = { workspace = true }
 sofia-msg = { workspace = true }
 sofia-stun = { workspace = true }
