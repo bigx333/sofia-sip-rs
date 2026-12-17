@@ -560,6 +560,38 @@ fn duplicate_content_length_is_a_framing_error() {
 }
 
 #[test]
+fn simple_sip_target_shortcut_still_validates_urls() {
+    for target in [
+        &b"sip:alice@example.com:abc"[..],
+        &b"sip:alice@example.com:50x"[..],
+        &b"sip:alice@example.com:1:2"[..],
+        &b"sip:alice@example.com\xff"[..],
+    ] {
+        let mut wire = b"OPTIONS ".to_vec();
+        wire.extend_from_slice(target);
+        wire.extend_from_slice(b" SIP/2.0\r\n\r\n");
+        assert!(
+            MessageParser::parse_datagram(ProtocolMode::Sip, &wire).is_err(),
+            "target {target:?} must remain invalid"
+        );
+    }
+
+    for target in [
+        &b"sip:alice@example.com:"[..],
+        &b"sip:alice@example.com:*"[..],
+        &b"sip:alice@example.com:5061"[..],
+    ] {
+        let mut wire = b"OPTIONS ".to_vec();
+        wire.extend_from_slice(target);
+        wire.extend_from_slice(b" SIP/2.0\r\n\r\n");
+        assert!(
+            MessageParser::parse_datagram(ProtocolMode::Sip, &wire).is_ok(),
+            "target {target:?} must remain valid"
+        );
+    }
+}
+
+#[test]
 fn multipart_close_delimiter_may_end_at_body_eof() {
     let mp = Multipart::parse(b"--b\r\n\r\npart\r\n--b--", Some(b"b")).unwrap();
     assert_eq!(mp.parts.len(), 1);

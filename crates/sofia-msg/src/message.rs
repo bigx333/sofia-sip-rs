@@ -881,23 +881,48 @@ fn is_simple_canonical_sip_target(target: &[u8]) -> bool {
     } else {
         return false;
     };
-    if target.contains(&b'%') || target.contains(&0) {
+    if target.contains(&b'%') || target.contains(&0) || std::str::from_utf8(target).is_err() {
         return false;
     }
-    let authority = &target[scheme_len..];
-    let authority_len = authority
+    let rest = &target[scheme_len..];
+    let authority_len = rest
         .iter()
         .position(|byte| matches!(byte, b'/' | b';' | b'?' | b'#'))
-        .unwrap_or(authority.len());
-    let authority = &authority[..authority_len];
+        .unwrap_or(rest.len());
+    let authority = &rest[..authority_len];
     if authority.is_empty() || authority.contains(&b'[') || authority.contains(&b']') {
         return false;
     }
-    let host = match memchr::memchr(b'@', authority) {
-        Some(at) => &authority[at + 1..],
-        None => authority,
+
+    // Validate only the unambiguous user@host[:port] shape here. Telephone
+    // subscribers and other parameter-like user parts can contain semicolons
+    // before the real authority separator, so they use the complete parser.
+    let hostport = match memchr::memchr(b'@', authority) {
+        Some(at) => {
+            if at == 0 || memchr::memchr(b'@', &authority[at + 1..]).is_some() {
+                return false;
+            }
+            &authority[at + 1..]
+        }
+        None => {
+            if memchr::memchr(b'@', &rest[authority_len..]).is_some() {
+                return false;
+            }
+            authority
+        }
     };
-    !host.is_empty() && host.first() != Some(&b':')
+    if hostport.is_empty() || hostport.first() == Some(&b':') {
+        return false;
+    }
+    if let Some(colon) = memchr::memchr(b':', hostport) {
+        let port = &hostport[colon + 1..];
+        if port.contains(&b':')
+            || (!port.is_empty() && port != b"*" && !port.iter().all(|byte| byte.is_ascii_digit()))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn parse_start_line(line: &[u8], mode: ProtocolMode, backing: Option<&Bytes>) -> Result<StartLine> {
