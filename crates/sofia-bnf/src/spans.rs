@@ -12,9 +12,9 @@ use crate::classes::{
 use crate::input::{byte_at, BnfInput};
 
 fn map_span(input: impl BnfInput, f: impl FnOnce(&[u8]) -> usize) -> usize {
-    // NUL is outside every byte class scanned here, so class predicates stop
-    // at it naturally. Avoiding a separate C-prefix scan keeps token-sized
-    // inputs cheap while preserving the upstream termination behavior.
+    // Positive byte-class predicates stop at NUL naturally; negated
+    // whitespace predicates test it explicitly at their call sites. Avoiding
+    // a separate C-prefix scan keeps token-sized inputs cheap.
     match input.as_bnf_bytes() {
         Some(bytes) => f(bytes),
         None => 0,
@@ -34,7 +34,7 @@ pub fn span_ws(input: impl BnfInput) -> usize {
 /// Returns the length before the first space or horizontal tab.
 #[must_use]
 pub fn span_non_ws(input: impl BnfInput) -> usize {
-    map_span(input, |b| span_while(b, |c| !is_ws(c)))
+    map_span(input, |b| span_while(b, |c| c != 0 && !is_ws(c)))
 }
 
 /// Returns the length of the initial CR/LF run.
@@ -49,13 +49,13 @@ pub fn span_crlf(input: impl BnfInput) -> usize {
 /// Returns the length before the first CR or LF.
 #[must_use]
 pub fn span_non_crlf(input: impl BnfInput) -> usize {
-    map_span(input, |b| span_while(b, |c| !is_crlf(c)))
+    map_span(input, |b| span_while(b, |c| c != 0 && !is_crlf(c)))
 }
 
 /// Returns the length before the first linear-whitespace byte.
 #[must_use]
 pub fn span_non_lws(input: impl BnfInput) -> usize {
-    map_span(input, |b| span_while(b, |c| !is_lws(c)))
+    map_span(input, |b| span_while(b, |c| c != 0 && !is_lws(c)))
 }
 
 /// Returns the length of one upstream Sofia-SIP linear-whitespace sequence.

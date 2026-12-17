@@ -469,6 +469,9 @@ fn quoted_comment_and_additional_whitespace_spans() {
     assert_eq!(span_non_ws("abc def"), 3);
     assert_eq!(span_non_crlf("abc\r\n"), 3);
     assert_eq!(span_non_lws("abc def"), 3);
+    assert_eq!(span_non_ws(b"abc\0 def"), 3);
+    assert_eq!(span_non_crlf(b"abc\0\r\n"), 3);
+    assert_eq!(span_non_lws(b"abc\0 def"), 3);
 }
 
 #[test]
