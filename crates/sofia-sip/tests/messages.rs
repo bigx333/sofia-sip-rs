@@ -1,5 +1,6 @@
 use sofia_sip::{
-    sip_header_as_string, sip_sanity_check, SipHeaderValue, SipMessage, SipMethod, SipStartLine,
+    sip_header_as_string, sip_sanity_check, SipError, SipHeaderValue, SipMessage, SipMethod,
+    SipStartLine,
 };
 
 fn text(bytes: impl AsRef<[u8]>) -> String {
@@ -377,4 +378,24 @@ fn valid_extension_method_tokens_pass_message_framing() {
 
     let invalid = "FOO{BAR sip:bob@example.com SIP/2.0\r\nContent-Length: 0\r\n\r\n";
     assert!(SipMessage::parse(invalid).is_err());
+}
+
+#[test]
+fn duplicate_singleton_detection_covers_case_and_compact_forms() {
+    let wire = concat!(
+        "INVITE sip:bob@example.com SIP/2.0\r\n",
+        "Via: SIP/2.0/UDP host\r\n",
+        "To: sip:bob@example.com\r\n",
+        "FROM: sip:alice@example.com\r\n",
+        "f: sip:carol@example.com\r\n",
+        "Call-ID: one\r\n",
+        "CSeq: 1 INVITE\r\n",
+        "Content-Length: 0\r\n",
+        "\r\n",
+    );
+    let msg = SipMessage::parse(wire).unwrap();
+    assert!(msg
+        .errors
+        .iter()
+        .any(|error| matches!(error.error, SipError::DuplicateHeader { .. })));
 }

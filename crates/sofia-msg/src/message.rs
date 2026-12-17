@@ -421,24 +421,40 @@ fn find_line_end(data: &[u8], pos: usize, eof: bool) -> Option<(usize, usize)> {
 }
 
 fn unfold_headers(
-    physical_lines: &[Vec<u8>],
+    physical_lines: &[&[u8]],
     expander: Option<&CompactHeaderExpander>,
 ) -> Result<Vec<RawHeader>> {
     let mut headers = Vec::new();
     let mut current: Option<(Vec<u8>, Vec<u8>, Vec<u8>)> = None;
 
+    fn trim_owned_lws(mut value: Vec<u8>) -> Vec<u8> {
+        let mut start = 0usize;
+        let mut end = value.len();
+        while start < end && is_lws(value[start]) {
+            start += 1;
+        }
+        while end > start && is_lws(value[end - 1]) {
+            end -= 1;
+        }
+        if start > 0 {
+            value.drain(..start);
+            end -= start;
+        }
+        value.truncate(end);
+        value
+    }
+
     fn finish(headers: &mut Vec<RawHeader>, current: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>) {
         if let Some((name, value, wire_name)) = current {
-            let value = trim_lws(&value).to_vec();
             headers.push(RawHeader {
                 name,
-                value,
+                value: trim_owned_lws(value),
                 wire_name,
             });
         }
     }
 
-    for line in physical_lines {
+    for &line in physical_lines {
         if matches!(line.first(), Some(b' ' | b'\t')) {
             let Some((_, value, _)) = current.as_mut() else {
                 return Err(MsgError::InvalidHeader);
@@ -513,7 +529,7 @@ pub(crate) fn parse_headers_at(
             return Ok(Some((headers, next_pos, true)));
         }
 
-        physical_lines.push(line.to_vec());
+        physical_lines.push(line);
         pos = next_pos;
     }
 }

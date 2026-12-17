@@ -1,5 +1,6 @@
 //! Typed SIP header representation, lookup, parsing, and serialization.
 
+use bytes::BufMut;
 use sofia_msg::{
     Accept, AcceptCharset, AcceptEncoding, AcceptLanguage, ContentBase, ContentDisposition,
     ContentEncoding, ContentId, ContentLanguage, ContentLength, ContentLocation, ContentMd5,
@@ -711,20 +712,38 @@ impl SipHeader {
     /// Encodes `Name: value` without CRLF, optionally using compact names.
     #[must_use]
     pub fn encode_with_compact(&self, compact: bool) -> Vec<u8> {
-        let mut out = Vec::new();
-        if compact && compact_header_name(&self.name).is_some() {
-            out.push(compact_header_name(&self.name).expect("checked above"));
+        let value = if compact {
+            self.value.encode_compact()
         } else {
-            out.extend_from_slice(self.name.as_bytes());
-        }
-        if compact {
-            out.push(b':');
-            out.extend_from_slice(&self.value.encode_compact());
-        } else {
-            out.extend_from_slice(b": ");
-            out.extend_from_slice(&self.value.encode());
-        }
+            self.value.encode()
+        };
+        let mut out = Vec::with_capacity(self.name.len() + value.len() + 2);
+        self.encode_parts_into(compact, &value, &mut out);
         out
+    }
+
+    pub(crate) fn encode_with_compact_into(&self, compact: bool, out: &mut impl BufMut) {
+        let value = if compact {
+            self.value.encode_compact()
+        } else {
+            self.value.encode()
+        };
+        self.encode_parts_into(compact, &value, out);
+    }
+
+    fn encode_parts_into(&self, compact: bool, value: &[u8], out: &mut impl BufMut) {
+        if compact {
+            if let Some(short) = compact_header_name(&self.name) {
+                out.put_u8(short);
+            } else {
+                out.put_slice(self.name.as_bytes());
+            }
+            out.put_u8(b':');
+        } else {
+            out.put_slice(self.name.as_bytes());
+            out.put_slice(b": ");
+        }
+        out.put_slice(value);
     }
 }
 

@@ -29,13 +29,26 @@ fn byte_at(bytes: &[u8], index: usize) -> u8 {
     bytes.get(index).copied().unwrap_or(0)
 }
 
+const fn delimiter_mask(delimiters: &[u8]) -> u128 {
+    let mut mask = 0u128;
+    let mut index = 0;
+    while index < delimiters.len() {
+        mask |= 1u128 << delimiters[index];
+        index += 1;
+    }
+    mask
+}
+
 fn cspn(bytes: &[u8], start: usize, delimiters: &[u8]) -> usize {
     if start >= bytes.len() {
         return 0;
     }
+    // URL syntax delimiters are ASCII, so one u128 bitset covers them all.
+    debug_assert!(delimiters.iter().all(|byte| *byte < 128));
+    let mask = delimiter_mask(delimiters);
     bytes[start..]
         .iter()
-        .position(|byte| delimiters.contains(byte))
+        .position(|&byte| byte < 128 && mask & (1u128 << byte) != 0)
         .unwrap_or(bytes.len() - start)
 }
 
@@ -270,7 +283,7 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
     };
 
     let host = match host_raw {
-        Some(raw) => string_component(canonize2(raw, "host", &reserved_mask())?, "host")?,
+        Some(raw) => string_component(canonize2(raw, "host", reserved_mask())?, "host")?,
         None => None,
     };
 
@@ -292,7 +305,7 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
             );
 
             if validates_port {
-                let canonized = canonize2(raw, "port", &reserved_mask())?;
+                let canonized = canonize2(raw, "port", reserved_mask())?;
                 let valid = canonized.is_empty()
                     || canonized == b"*"
                     || canonized.iter().all(u8::is_ascii_digit);
@@ -324,12 +337,12 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
     };
 
     let headers = match headers_raw {
-        Some(raw) => string_component(canonize3(raw, "headers", &reserved_mask())?, "headers")?,
+        Some(raw) => string_component(canonize3(raw, "headers", reserved_mask())?, "headers")?,
         None => None,
     };
 
     let fragment = match fragment_raw {
-        Some(raw) => string_component(canonize2(raw, "fragment", &uric_mask())?, "fragment")?,
+        Some(raw) => string_component(canonize2(raw, "fragment", uric_mask())?, "fragment")?,
         None => None,
     };
 

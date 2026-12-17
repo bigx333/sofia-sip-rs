@@ -1,5 +1,7 @@
 //! Complete SIP message representation and builder/mutation helpers.
 
+use std::borrow::Cow;
+
 use bytes::{Bytes, BytesMut};
 use sofia_msg::{ContentLength, RawMessage, StartLine};
 use sofia_url::Url;
@@ -45,7 +47,40 @@ fn line_ending_len(line: &[u8]) -> usize {
 /// modern, stricter unfolding, so normalize only that historical corner here
 /// before framing. Continuations whose first non-LWS byte is not a colon are
 /// left untouched.
-fn normalize_delayed_header_colons(input: &[u8]) -> Vec<u8> {
+fn has_delayed_header_colon(input: &[u8]) -> bool {
+    let mut lines = input.split_inclusive(|byte| *byte == b'\n');
+    if lines.next().is_none() {
+        return false;
+    }
+
+    let mut awaiting_colon = false;
+    for line in lines {
+        let ending_len = line_ending_len(line);
+        let content = &line[..line.len() - ending_len];
+        if content.is_empty() {
+            return false;
+        }
+
+        let continuation = matches!(content.first(), Some(b' ' | b'\t'));
+        if continuation && awaiting_colon {
+            let whitespace = content
+                .iter()
+                .take_while(|byte| matches!(byte, b' ' | b'\t'))
+                .count();
+            if content.get(whitespace) == Some(&b':') {
+                return true;
+            }
+        }
+
+        if !continuation {
+            awaiting_colon = !content.contains(&b':');
+        }
+    }
+
+    false
+}
+
+fn normalize_delayed_header_colons_owned(input: &[u8]) -> Vec<u8> {
     let lines = input
         .split_inclusive(|byte| *byte == b'\n')
         .collect::<Vec<_>>();
@@ -95,7 +130,15 @@ fn normalize_delayed_header_colons(input: &[u8]) -> Vec<u8> {
     out
 }
 
-fn mask_request_method_for_raw_parse(input: &[u8]) -> (Vec<u8>, Option<Vec<u8>>) {
+fn normalize_delayed_header_colons(input: &[u8]) -> Cow<'_, [u8]> {
+    if has_delayed_header_colon(input) {
+        Cow::Owned(normalize_delayed_header_colons_owned(input))
+    } else {
+        Cow::Borrowed(input)
+    }
+}
+
+fn mask_request_method_for_raw_parse<'a>(input: &'a [u8]) -> (Cow<'a, [u8]>, Option<Vec<u8>>) {
     let mut start = 0usize;
     while start < input.len() && sofia_bnf::is_lws(input[start]) {
         start += 1;
@@ -116,7 +159,7 @@ fn mask_request_method_for_raw_parse(input: &[u8]) -> (Vec<u8>, Option<Vec<u8>>)
         || !first.iter().copied().all(sofia_bnf::is_token)
         || first.iter().copied().all(sofia_bnf::is_unreserved)
     {
-        return (input.to_vec(), None);
+        return (Cow::Borrowed(input), None);
     }
 
     // `sofia-msg` validates request methods with the URL unreserved class,
@@ -127,7 +170,7 @@ fn mask_request_method_for_raw_parse(input: &[u8]) -> (Vec<u8>, Option<Vec<u8>>)
     for byte in &mut masked[start..start + first_end] {
         *byte = b'A';
     }
-    (masked, Some(first.to_vec()))
+    (Cow::Owned(masked), Some(first.to_vec()))
 }
 
 fn restore_masked_method(mut raw: RawMessage, method: Option<Vec<u8>>) -> RawMessage {
@@ -153,14 +196,14 @@ fn parse_raw_with_sofia_tolerances(
     input: &[u8],
 ) -> std::result::Result<RawMessage, sofia_msg::MsgError> {
     let normalized = normalize_delayed_header_colons(input);
-    let (masked, method) = mask_request_method_for_raw_parse(&normalized);
-    match parse_raw_maybe_masked(&masked, &method) {
+    let (masked, method) = mask_request_method_for_raw_parse(normalized.as_ref());
+    match parse_raw_maybe_masked(masked.as_ref(), &method) {
         Err(sofia_msg::MsgError::IncompleteMessage) => {
             // Upstream's stream parser accepts EOF as the end of the header
             // section. Preserve that tolerance for the upstream fixture
             // corpus while keeping normal framing strict when a separator is
             // present but the declared body is truncated.
-            let mut terminated = masked;
+            let mut terminated = masked.into_owned();
             if terminated.ends_with(b"\r") || terminated.ends_with(b"\n") {
                 // The final header line is already terminated; add only the
                 // empty line that ends the header section. Adding two line
@@ -329,16 +372,17 @@ impl SipMessage {
             }
         }
 
-        let mut seen_singletons = std::collections::HashSet::<String>::new();
+        let mut seen_singletons = Vec::<&str>::new();
         for header in &headers {
             // A malformed singleton is already on the error list in upstream
             // and does not occupy the singleton slot; only a successfully
-            // parsed singleton makes a later one a duplicate.
+            // parsed singleton makes a later one a duplicate. Known headers
+            // have already been canonicalized, so a tiny linear scan avoids
+            // allocating lowercase keys and hashing them for every message.
             if !is_singleton_header(&header.name) || header.value.is_unknown() {
                 continue;
             }
-            let key = header.name.to_ascii_lowercase();
-            if !seen_singletons.insert(key) {
+            if seen_singletons.contains(&header.name.as_str()) {
                 errors.push(HeaderParseError {
                     name: header.name.clone(),
                     value: header.value.encode(),
@@ -346,6 +390,8 @@ impl SipMessage {
                         name: header.name.clone(),
                     },
                 });
+            } else {
+                seen_singletons.push(header.name.as_str());
             }
         }
 
@@ -402,7 +448,15 @@ impl SipMessage {
     }
 
     fn encode_with_compact(&self, compact: bool) -> BytesMut {
-        let mut out = BytesMut::new();
+        let estimated_headers = self.headers.iter().fold(0usize, |total, header| {
+            total.saturating_add(header.name.len()).saturating_add(32)
+        });
+        let estimated_capacity = self
+            .body
+            .len()
+            .saturating_add(estimated_headers)
+            .saturating_add(64);
+        let mut out = BytesMut::with_capacity(estimated_capacity);
         out.extend_from_slice(&self.start_line.encode());
         out.extend_from_slice(b"\r\n");
         let mut index = 0usize;
@@ -431,7 +485,7 @@ impl SipMessage {
                     end += 1;
                 }
                 if end == index + 1 {
-                    out.extend_from_slice(&header.encode_with_compact(true));
+                    header.encode_with_compact_into(true, &mut out);
                 } else {
                     if crate::headers::compact_header_name(&header.name).is_some() {
                         out.extend_from_slice(&[
@@ -450,7 +504,7 @@ impl SipMessage {
                 }
                 index = end;
             } else {
-                out.extend_from_slice(&header.encode_with_compact(false));
+                header.encode_with_compact_into(false, &mut out);
                 index += 1;
             }
             out.extend_from_slice(b"\r\n");

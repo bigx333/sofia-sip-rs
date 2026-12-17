@@ -15,15 +15,37 @@ fn c_prefix(bytes: &[u8]) -> &[u8] {
     }
 }
 
-fn new_mask() -> [bool; 256] {
+const fn new_mask() -> [bool; 256] {
     let mut excluded = [false; 256];
-    for (index, entry) in excluded.iter_mut().enumerate() {
-        if index <= usize::from(b' ') || index >= 0x7f {
-            *entry = true;
+    let mut index = 0;
+    while index < 256 {
+        if index <= b' ' as usize || index >= 0x7f {
+            excluded[index] = true;
         }
+        index += 1;
     }
     excluded
 }
+
+const fn mask_with(mut mask: [bool; 256], bytes: &[u8]) -> [bool; 256] {
+    let mut index = 0;
+    while index < bytes.len() {
+        mask[bytes[index] as usize] = true;
+        index += 1;
+    }
+    mask
+}
+
+const fn build_reserved_mask() -> [bool; 256] {
+    mask_with(new_mask(), EXCLUDED)
+}
+
+const fn build_uric_mask() -> [bool; 256] {
+    mask_with(mask_with(new_mask(), DELIMS), UNWISE)
+}
+
+static RESERVED_MASK: [bool; 256] = build_reserved_mask();
+static URIC_MASK: [bool; 256] = build_uric_mask();
 
 fn add_bytes(mask: &mut [bool; 256], bytes: &[u8]) {
     for &byte in bytes {
@@ -39,26 +61,21 @@ fn remove_bytes(mask: &mut [bool; 256], bytes: &[u8]) {
 
 /// Mask corresponding to upstream `RESERVED_MASK`: control and non-ASCII
 /// bytes plus all reserved, delimiter, and unwise characters.
-pub(crate) fn reserved_mask() -> [bool; 256] {
-    let mut mask = new_mask();
-    add_bytes(&mut mask, EXCLUDED);
-    mask
+pub(crate) fn reserved_mask() -> &'static [bool; 256] {
+    &RESERVED_MASK
 }
 
 /// Mask corresponding to upstream `URIC_MASK`: control and non-ASCII bytes
 /// plus delimiters and unwise characters, but not RFC URI reserved characters.
-pub(crate) fn uric_mask() -> [bool; 256] {
-    let mut mask = new_mask();
-    add_bytes(&mut mask, DELIMS);
-    add_bytes(&mut mask, UNWISE);
-    mask
+pub(crate) fn uric_mask() -> &'static [bool; 256] {
+    &URIC_MASK
 }
 
 fn escape_mask(reserved: Option<&[u8]>) -> [bool; 256] {
     match reserved {
-        None => reserved_mask(),
+        None => *reserved_mask(),
         Some(reserved) => {
-            let mut mask = uric_mask();
+            let mut mask = *uric_mask();
             add_bytes(&mut mask, reserved);
             mask
         }
@@ -185,23 +202,29 @@ pub(crate) fn canonize_with_mask(
     syn33: &[u8],
     validate_unescaped: bool,
 ) -> Result<Vec<u8>, UrlError> {
-    let input = c_prefix(input);
+    // Internal callers truncate their complete input at NUL once before
+    // splitting it into URL components, so components cannot contain NUL.
+    debug_assert!(!input.contains(&0));
     let mut output = Vec::with_capacity(input.len());
-    let mut index = 0;
-
-    while index < input.len() && input[index] != b'%' {
-        output.push(input[index]);
-        index += 1;
-    }
+    let prefix_end = input
+        .iter()
+        .position(|byte| *byte == b'%')
+        .unwrap_or(input.len());
+    output.extend_from_slice(&input[..prefix_end]);
+    let mut index = prefix_end;
 
     while index < input.len() {
         let byte = input[index];
         if byte != b'%' {
-            if validate_unescaped && !syn33_contains(syn33, byte) && mask[usize::from(byte)] {
-                return Err(UrlError::InvalidCharacter { component });
+            let start = index;
+            while index < input.len() && input[index] != b'%' {
+                let byte = input[index];
+                if validate_unescaped && !syn33_contains(syn33, byte) && mask[usize::from(byte)] {
+                    return Err(UrlError::InvalidCharacter { component });
+                }
+                index += 1;
             }
-            output.push(byte);
-            index += 1;
+            output.extend_from_slice(&input[start..index]);
             continue;
         }
 
@@ -234,7 +257,7 @@ pub(crate) fn canonize(
     allowed: &[u8],
     syn33: &[u8],
 ) -> Result<Vec<u8>, UrlError> {
-    let mut mask = reserved_mask();
+    let mut mask = *reserved_mask();
     remove_bytes(&mut mask, allowed);
     canonize_with_mask(input, component, &mask, syn33, true)
 }
