@@ -194,7 +194,7 @@ impl SubscriptionState {
                     && !param_name_matches(param, b"reason")
                     && !param_name_matches(param, b"retry-after")
             })
-            .cloned()
+            .map(|param| param.to_vec())
             .collect();
         Ok(Self {
             state,
@@ -247,7 +247,9 @@ impl SubscriptionState {
         let substate = self.substate_token()?.as_bytes().to_vec();
         let mut params = Vec::new();
         if let Some(expires) = self.expires {
-            params.push(format!("expires={expires}").into_bytes());
+            params.push(sofia_msg::MsgParam::from_slice(
+                format!("expires={expires}").as_bytes(),
+            ));
         }
         if let Some(reason) = &self.reason {
             if !valid_token(reason.as_str()) {
@@ -256,12 +258,20 @@ impl SubscriptionState {
                     reason.as_str()
                 )));
             }
-            params.push(format!("reason={}", reason.as_str()).into_bytes());
+            params.push(sofia_msg::MsgParam::from_slice(
+                format!("reason={}", reason.as_str()).as_bytes(),
+            ));
         }
         if let Some(retry_after) = self.retry_after {
-            params.push(format!("retry-after={retry_after}").into_bytes());
+            params.push(sofia_msg::MsgParam::from_slice(
+                format!("retry-after={retry_after}").as_bytes(),
+            ));
         }
-        params.extend(self.extension_params.iter().cloned());
+        params.extend(
+            self.extension_params
+                .iter()
+                .map(|param| sofia_msg::MsgParam::from_slice(param)),
+        );
         Ok(sofia_sip::SubscriptionState {
             reason: self
                 .reason

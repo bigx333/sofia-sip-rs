@@ -167,7 +167,7 @@ mod tests {
         .expect("wire subscription state");
         notify.set_typed_header(
             "Subscription-State",
-            SipHeaderValue::SubscriptionState(wire),
+            SipHeaderValue::SubscriptionState(Box::new(wire)),
         );
         let (state, expires, reason, retry) = parse_subscription_state(&notify).expect("parsed");
         assert_eq!(state, SubState::Terminated);

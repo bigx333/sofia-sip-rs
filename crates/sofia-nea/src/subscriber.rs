@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
-use sofia_msg::{Accept, ContentType};
+use sofia_msg::{Accept, ContentType, MsgParam};
 use sofia_nta::{Leg, NtaAgent, NtaEvent, OutgoingHandle};
 use sofia_sip::{Addr, Contact, Event, Expires, SipHeaderValue, SipMessage, SipMethod, TextValue};
 use sofia_url::Url;
@@ -568,7 +568,7 @@ impl NeaClient {
         let target_url = Url::parse(&request.target)?;
         let remote = Addr {
             display: None,
-            url: target_url,
+            url: Box::new(target_url),
             params: Vec::new(),
             tag: None,
         };
@@ -894,7 +894,7 @@ async fn process_notify(
             let target = request
                 .contacts()
                 .first()
-                .map(|contact| contact.url.clone());
+                .map(|contact| (*contact.url).clone());
             if !record_routes.is_empty() || target.is_some() {
                 leg.server_route(&record_routes, target);
             }
@@ -1173,21 +1173,23 @@ async fn build_subscribe(
 
     let mut event_params = Vec::new();
     if let Some(id) = &subscription.event_id {
-        event_params.push(format!("id={id}").into_bytes());
+        event_params.push(MsgParam::from_slice(format!("id={id}").as_bytes()));
     }
     if let Some(throttle) = subscription.throttle {
-        event_params.push(format!("throttle={throttle}").into_bytes());
+        event_params.push(MsgParam::from_slice(
+            format!("throttle={throttle}").as_bytes(),
+        ));
     }
     request.set_typed_header(
         "Event",
-        SipHeaderValue::Event(Event {
+        SipHeaderValue::Event(Box::new(Event {
             event_type: subscription.event.as_bytes().to_vec(),
             params: event_params,
             id: subscription
                 .event_id
                 .as_ref()
                 .map(|id| id.as_bytes().to_vec()),
-        }),
+        })),
     );
     request.set_typed_header(
         "Expires",
@@ -1205,13 +1207,13 @@ async fn build_subscribe(
     let user_agent = user_agent(inner);
     request.set_typed_header(
         "User-Agent",
-        SipHeaderValue::UserAgent(TextValue(user_agent.into_bytes())),
+        SipHeaderValue::UserAgent(TextValue(user_agent.as_bytes().into())),
     );
     if !subscription.filter_body.is_empty() {
         if let Some(content_type) = &subscription.filter_content_type {
             request.set_typed_header(
                 "Content-Type",
-                SipHeaderValue::ContentType(ContentType::parse(content_type.as_bytes())?),
+                SipHeaderValue::ContentType(Box::new(ContentType::parse(content_type.as_bytes())?)),
             );
         }
         request.set_body(subscription.filter_body.clone());
@@ -1288,7 +1290,7 @@ async fn monitor_subscribe_response(
             let target = response
                 .contacts()
                 .first()
-                .map(|contact| contact.url.clone());
+                .map(|contact| (*contact.url).clone());
             if !record_routes.is_empty() {
                 leg.client_route(&record_routes, target);
             } else if let Some(contact) = response.contacts().first() {
@@ -1514,7 +1516,7 @@ fn typed_subscription_state(request: &SipMessage) -> Option<sofia_sip::Subscript
         .headers_named("Subscription-State")
         .find_map(|header| {
             if let SipHeaderValue::SubscriptionState(state) = &header.value {
-                Some(state.clone())
+                Some((**state).clone())
             } else {
                 None
             }

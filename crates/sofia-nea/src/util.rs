@@ -36,17 +36,17 @@ pub(crate) async fn automatic_contact(agent: &NtaAgent, user: &str) -> Result<Co
         local.ip()
     };
     let mut url = Url::new(UrlScheme::Sip);
-    url.user = Some(user.to_owned());
+    url.user = Some(user.into());
     url.host = Some(if ip.is_ipv6() {
-        format!("[{ip}]")
+        format!("[{ip}]").into()
     } else {
-        ip.to_string()
+        ip.to_string().into()
     });
-    url.port = Some(local.port().to_string());
-    url.params = Some(format!("transport={}", handle.protocol().as_str()));
+    url.port = Some(local.port().to_string().into());
+    url.params = Some(format!("transport={}", handle.protocol().as_str()).into());
     Ok(Contact {
         display: None,
-        url,
+        url: Box::new(url),
         params: Vec::new(),
         comment: None,
         q: None,

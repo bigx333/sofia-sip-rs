@@ -37,7 +37,10 @@ async fn udp_sip_datagram_roundtrip() {
     let message = MessageParser::parse_datagram(sofia_msg::ProtocolMode::Sip, &received.data)
         .expect("received datagram is not a valid SIP message");
     assert!(message.start_line.is_request());
-    assert_eq!(message.header(b"call-id").unwrap().value, b"udp-call-1");
+    assert_eq!(
+        message.header(b"call-id").unwrap().value.as_ref(),
+        b"udp-call-1"
+    );
 
     server
         .send_to(received.remote_addr, sip_ok("udp-call-1"))

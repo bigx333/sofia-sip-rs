@@ -9,10 +9,16 @@ use crate::classes::{
     is_unreserved, is_uric, is_user, is_userinfo, is_word, is_ws, BNF_ALPHA, BNF_LWS, BNF_SAFE,
     BNF_TABLE, BNF_TOKEN,
 };
-use crate::input::{byte_at, map_bnf_input, BnfInput};
+use crate::input::{byte_at, BnfInput};
 
 fn map_span(input: impl BnfInput, f: impl FnOnce(&[u8]) -> usize) -> usize {
-    map_bnf_input(input, f)
+    // NUL is outside every byte class scanned here, so class predicates stop
+    // at it naturally. Avoiding a separate C-prefix scan keeps token-sized
+    // inputs cheap while preserving the upstream termination behavior.
+    match input.as_bnf_bytes() {
+        Some(bytes) => f(bytes),
+        None => 0,
+    }
 }
 
 fn span_while(bytes: &[u8], mut predicate: impl FnMut(u8) -> bool) -> usize {
@@ -175,22 +181,27 @@ pub fn span_quoted(input: impl BnfInput) -> usize {
         }
 
         let mut i = 1usize;
-        loop {
-            while i < s.len() && s[i] != b'\\' && s[i] != b'"' {
-                i += 1;
-            }
-            if i >= s.len() {
+        while i < s.len() {
+            // Stop at a NUL as well as at the bytes special to quoted strings.
+            // Searching only as far as the next special byte avoids scanning
+            // the remainder of a long header after the closing quote.
+            let Some(relative) = memchr::memchr3(b'\\', b'"', 0, &s[i..]) else {
                 return 0;
+            };
+            i += relative;
+            match s[i] {
+                b'"' => return i + 1,
+                0 => return 0,
+                _ => {
+                    i += 1;
+                    if i >= s.len() || s[i] == 0 {
+                        return 0;
+                    }
+                    i += 1;
+                }
             }
-            if s[i] == b'"' {
-                return i + 1;
-            }
-            i += 1;
-            if i >= s.len() {
-                return 0;
-            }
-            i += 1;
         }
+        0
     })
 }
 
@@ -211,9 +222,10 @@ pub fn span_comment(input: impl BnfInput) -> usize {
         let mut i = 1usize;
         while i < s.len() {
             match s[i] {
+                0 => return 0,
                 b'\\' => {
                     i += 1;
-                    if i >= s.len() {
+                    if i >= s.len() || s[i] == 0 {
                         return 0;
                     }
                     i += 1;

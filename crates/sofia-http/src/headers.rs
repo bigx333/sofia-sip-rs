@@ -81,7 +81,7 @@ fn parse_comma_list(input: &[u8], name: &'static str) -> Result<Vec<Vec<u8>>> {
     if consumed != input.len() {
         return Err(invalid_trailing(name));
     }
-    Ok(items)
+    Ok(items.into_iter().map(|item| item.to_vec()).collect())
 }
 
 fn encode_comma_items(items: &[Vec<u8>]) -> Vec<u8> {
@@ -404,7 +404,10 @@ impl Host {
         if consumed != input.len() {
             return Err(invalid_trailing(Self::NAME));
         }
-        Ok(Self { host, port })
+        Ok(Self {
+            host: host.to_vec(),
+            port: port.map(|port| port.to_vec()),
+        })
     }
 
     /// Encodes as `host` or `host:port`.
@@ -898,8 +901,8 @@ impl Via {
             }
             entries.push(ViaEntry {
                 version: version.as_str().as_bytes().to_vec(),
-                host,
-                port,
+                host: host.to_vec(),
+                port: port.map(|port| port.to_vec()),
                 comment,
             });
 
@@ -1081,7 +1084,7 @@ fn scan_cookie_param(input: &[u8], pos: usize) -> Result<(MsgParam, usize)> {
     if name_len == 0 {
         return Err(invalid_header(Cookie::NAME, MsgError::InvalidParams));
     }
-    let mut canonical = input[pos..pos + name_len].to_vec();
+    let mut canonical = MsgParam::from_slice(&input[pos..pos + name_len]);
     pos += name_len;
     pos = skip_lws(input, pos);
 
@@ -1152,7 +1155,7 @@ impl Cookie {
         if name.starts_with(b"$") {
             return;
         }
-        self.name = Some(name.clone());
+        self.name = Some(name.to_vec());
 
         for param in self.params.iter().skip(2) {
             if !param.starts_with(b"$") {
@@ -1244,7 +1247,7 @@ impl SetCookieValue {
     /// Creates a value from canonical parameters and derives shortcut fields.
     #[must_use]
     pub fn new(params: Vec<MsgParam>) -> Option<Self> {
-        let name = params.first()?.clone();
+        let name = params.first()?.to_vec();
         let mut value = Self {
             params,
             name,
@@ -1316,7 +1319,7 @@ fn scan_set_cookie_param(input: &[u8], pos: usize) -> Result<(MsgParam, usize)> 
         if end < input.len() && !matches!(input[end], b',' | b';') {
             return Err(invalid_trailing(SetCookie::NAME));
         }
-        return Ok((trim_end_lws(&input[pos..end]).to_vec(), end));
+        return Ok((MsgParam::from_slice(trim_end_lws(&input[pos..end])), end));
     }
 
     if starts_with_ci(rest, b"path=/") {
@@ -1333,7 +1336,7 @@ fn scan_set_cookie_param(input: &[u8], pos: usize) -> Result<(MsgParam, usize)> 
         if end < input.len() && !matches!(input[end], b',' | b';') {
             return Err(invalid_trailing(SetCookie::NAME));
         }
-        return Ok((trim_end_lws(&input[pos..end]).to_vec(), end));
+        return Ok((MsgParam::from_slice(trim_end_lws(&input[pos..end])), end));
     }
 
     let (param, len) = msg_attribute_value_scanner(rest)
@@ -1380,7 +1383,7 @@ impl SetCookie {
             if pos == name_start {
                 return Err(invalid_header(Self::NAME, MsgError::InvalidParams));
             }
-            let mut params = vec![input[name_start..pos].to_vec()];
+            let mut params = vec![MsgParam::from_slice(&input[name_start..pos])];
             pos = skip_lws(input, pos);
 
             if byte_at(input, pos) == b';' {

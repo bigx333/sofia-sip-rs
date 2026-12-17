@@ -1,6 +1,6 @@
 //! SIP extension header value types.
 
-use sofia_msg::MsgParam;
+use sofia_msg::{InlineToken, MsgParam};
 
 use crate::addr::{
     encode_identity_list, encode_name_addr, parse_identity_list, parse_name_addr_at, NameAddr,
@@ -245,15 +245,15 @@ impl ReferTo {
                     context: "Refer-To URI headers",
                 }
             })?;
-            addr.url.headers = Some(headers.to_owned());
+            addr.url.headers = Some(headers.to_owned().into());
             pos = skip_lws(input, pos);
-            addr.display = Some(Vec::new());
+            addr.display = Some(MsgParam::new());
         }
 
         require_end(input, pos)?;
         Ok(Self {
-            display: addr.display,
-            url: addr.url,
+            display: addr.display.map(|display| display.to_vec()),
+            url: *addr.url,
             params: addr.params,
         })
     }
@@ -273,8 +273,11 @@ impl ReferTo {
     fn encode_with_compact(&self, compact: bool) -> Vec<u8> {
         encode_name_addr(
             &NameAddr {
-                display: self.display.clone(),
-                url: self.url.clone(),
+                display: self
+                    .display
+                    .clone()
+                    .map(|display| MsgParam::from_slice(&display)),
+                url: Box::new(self.url.clone()),
                 params: self.params.clone(),
                 comment: None,
             },
@@ -303,8 +306,8 @@ impl ReferredBy {
         let addr = NameAddr::parse(input)?;
         let cid = param_vec(&addr.params, b"cid");
         Ok(Self {
-            display: addr.display,
-            url: addr.url,
+            display: addr.display.map(|display| display.to_vec()),
+            url: *addr.url,
             params: addr.params,
             cid,
         })
@@ -325,8 +328,11 @@ impl ReferredBy {
     fn encode_with_compact(&self, compact: bool) -> Vec<u8> {
         encode_name_addr(
             &NameAddr {
-                display: self.display.clone(),
-                url: self.url.clone(),
+                display: self
+                    .display
+                    .clone()
+                    .map(|display| MsgParam::from_slice(&display)),
+                url: Box::new(self.url.clone()),
                 params: self.params.clone(),
                 comment: None,
             },
@@ -440,7 +446,7 @@ pub struct SessionExpires {
     /// Parameters.
     pub params: Vec<MsgParam>,
     /// Shortcut to `refresher`.
-    pub refresher: Option<Vec<u8>>,
+    pub refresher: Option<InlineToken>,
 }
 
 impl SessionExpires {
@@ -450,7 +456,7 @@ impl SessionExpires {
         let (delta, pos) = parse_delta_prefix(input, 0)?;
         let (params, pos) = parse_params(input, pos)?;
         require_end(input, pos)?;
-        let refresher = param_vec(&params, b"refresher");
+        let refresher = crate::syntax::param(&params, b"refresher").map(InlineToken::from_slice);
         Ok(Self {
             delta,
             params,
@@ -653,8 +659,8 @@ impl RemotePartyIdValue {
                 party: param_vec(&addr.params, b"party"),
                 id_type: param_vec(&addr.params, b"id-type"),
                 privacy: param_vec(&addr.params, b"privacy"),
-                display: addr.display,
-                url: addr.url,
+                display: addr.display.map(|display| display.to_vec()),
+                url: *addr.url,
                 params: addr.params,
             },
             next,
@@ -671,8 +677,11 @@ impl RemotePartyIdValue {
     pub fn encode(&self) -> Vec<u8> {
         encode_name_addr(
             &NameAddr {
-                display: self.display.clone(),
-                url: self.url.clone(),
+                display: self
+                    .display
+                    .clone()
+                    .map(|display| MsgParam::from_slice(&display)),
+                url: Box::new(self.url.clone()),
                 params: self.params.clone(),
                 comment: None,
             },
@@ -686,8 +695,11 @@ impl RemotePartyIdValue {
     pub fn encode_compact(&self) -> Vec<u8> {
         encode_name_addr(
             &NameAddr {
-                display: self.display.clone(),
-                url: self.url.clone(),
+                display: self
+                    .display
+                    .clone()
+                    .map(|display| MsgParam::from_slice(&display)),
+                url: Box::new(self.url.clone()),
                 params: self.params.clone(),
                 comment: None,
             },
@@ -1017,7 +1029,7 @@ fn identity_param_parts(segment: &[u8]) -> (&[u8], Option<&[u8]>) {
 
 fn normalize_identity_param(segment: &[u8]) -> MsgParam {
     let (name, value) = identity_param_parts(segment);
-    let mut normalized = name.to_vec();
+    let mut normalized = MsgParam::from_slice(name);
     if let Some(value) = value {
         normalized.push(b'=');
         normalized.extend_from_slice(value);

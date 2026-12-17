@@ -145,21 +145,29 @@ impl AuthChallenge {
     pub fn to_msg_auth(&self) -> MsgAuth {
         let mut params = Vec::new();
         if let Some(realm) = &self.realm {
-            params.push(format!("realm={}", quote_string(realm)).into_bytes());
+            params.push(format!("realm={}", quote_string(realm)).into_bytes().into());
         }
         if let Some(domain) = &self.domain {
-            params.push(format!("domain={}", quote_string(domain)).into_bytes());
+            params.push(
+                format!("domain={}", quote_string(domain))
+                    .into_bytes()
+                    .into(),
+            );
         }
         if let Some(nonce) = &self.nonce {
-            params.push(format!("nonce={}", quote_string(nonce)).into_bytes());
+            params.push(format!("nonce={}", quote_string(nonce)).into_bytes().into());
         }
         if let Some(opaque) = &self.opaque {
-            params.push(format!("opaque={}", quote_string(opaque)).into_bytes());
+            params.push(
+                format!("opaque={}", quote_string(opaque))
+                    .into_bytes()
+                    .into(),
+            );
         }
         if self.stale {
-            params.push(b"stale=true".to_vec());
+            params.push(sofia_msg::parser_util::MsgParam::from_slice(b"stale=true"));
         }
-        params.push(format!("algorithm={}", self.algorithm).into_bytes());
+        params.push(format!("algorithm={}", self.algorithm).into_bytes().into());
         if !self.qop_options.is_empty() {
             let qops = self
                 .qop_options
@@ -167,9 +175,13 @@ impl AuthChallenge {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(",");
-            params.push(format!("qop={}", quote_string(&qops)).into_bytes());
+            params.push(format!("qop={}", quote_string(&qops)).into_bytes().into());
         } else if let Some(qop) = self.qop {
-            params.push(format!("qop={}", quote_string(&qop.to_string())).into_bytes());
+            params.push(
+                format!("qop={}", quote_string(&qop.to_string()))
+                    .into_bytes()
+                    .into(),
+            );
         }
         MsgAuth::new(b"Digest".to_vec(), params)
     }
@@ -206,32 +218,48 @@ impl AuthResponse {
     pub fn to_msg_auth(&self) -> MsgAuth {
         let mut params = Vec::new();
         if let Some(username) = &self.username {
-            params.push(format!("username={}", quote_string(username)).into_bytes());
+            params.push(
+                format!("username={}", quote_string(username))
+                    .into_bytes()
+                    .into(),
+            );
         }
         if let Some(realm) = &self.realm {
-            params.push(format!("realm={}", quote_string(realm)).into_bytes());
+            params.push(format!("realm={}", quote_string(realm)).into_bytes().into());
         }
         if let Some(nonce) = &self.nonce {
-            params.push(format!("nonce={}", quote_string(nonce)).into_bytes());
+            params.push(format!("nonce={}", quote_string(nonce)).into_bytes().into());
         }
         if let Some(cnonce) = &self.cnonce {
-            params.push(format!("cnonce={}", quote_string(cnonce)).into_bytes());
+            params.push(
+                format!("cnonce={}", quote_string(cnonce))
+                    .into_bytes()
+                    .into(),
+            );
         }
         if let Some(opaque) = &self.opaque {
-            params.push(format!("opaque={}", quote_string(opaque)).into_bytes());
+            params.push(
+                format!("opaque={}", quote_string(opaque))
+                    .into_bytes()
+                    .into(),
+            );
         }
-        params.push(format!("algorithm={}", self.algorithm).into_bytes());
+        params.push(format!("algorithm={}", self.algorithm).into_bytes().into());
         if let Some(uri) = &self.uri {
-            params.push(format!("uri={}", quote_string(uri)).into_bytes());
+            params.push(format!("uri={}", quote_string(uri)).into_bytes().into());
         }
         if let Some(response) = &self.response {
-            params.push(format!("response={}", quote_string(response)).into_bytes());
+            params.push(
+                format!("response={}", quote_string(response))
+                    .into_bytes()
+                    .into(),
+            );
         }
         if let Some(qop) = self.qop {
-            params.push(format!("qop={qop}").into_bytes());
+            params.push(format!("qop={qop}").into_bytes().into());
         }
         if let Some(nc) = &self.nc {
-            params.push(format!("nc={nc}").into_bytes());
+            params.push(format!("nc={nc}").into_bytes().into());
         }
         MsgAuth::new(b"Digest".to_vec(), params)
     }

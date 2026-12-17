@@ -10,6 +10,7 @@
 
 use std::time::Duration;
 
+use sofia_msg::MsgParam;
 use sofia_sip::{Contact, SipMessage};
 use sofia_url::Url;
 
@@ -108,13 +109,15 @@ pub(crate) fn apply_outbound_contact_params(contact: &mut Contact, config: &Outb
         .retain(|param| !param.starts_with(b"+sip.instance=") && !param.starts_with(b"reg-id="));
     if config.gruuize {
         if let Some(instance) = &config.instance_id {
-            contact
-                .params
-                .push(format!("+sip.instance=\"<{instance}>\"").into_bytes());
+            contact.params.push(MsgParam::from_slice(
+                format!("+sip.instance=\"<{instance}>\"").as_bytes(),
+            ));
         }
     }
     if let Some(reg_id) = config.reg_id {
-        contact.params.push(format!("reg-id={reg_id}").into_bytes());
+        contact
+            .params
+            .push(MsgParam::from_slice(format!("reg-id={reg_id}").as_bytes()));
     }
 }
 
@@ -168,8 +171,8 @@ pub(crate) fn observed_public_contact(
     }
 
     let mut url = Url::parse(contact_template).ok()?;
-    url.host = Some(observed_host);
-    url.port = Some(observed_port.to_string());
+    url.host = Some(observed_host.into());
+    url.port = Some(observed_port.to_string().into());
     Some(url.to_string())
 }
 
@@ -246,11 +249,11 @@ mod tests {
             "z9hG4bK-test",
             true,
         );
-        via.received = Some(b"203.0.113.7".to_vec());
-        via.rport = Some(b"40000".to_vec());
-        via.params.push(b"received=203.0.113.7".to_vec());
+        via.received = Some(b"203.0.113.7".to_vec().into());
+        via.rport = Some(b"40000".to_vec().into());
+        via.params.push(b"received=203.0.113.7".to_vec().into());
         via.params.retain(|param| param != b"rport");
-        via.params.push(b"rport=40000".to_vec());
+        via.params.push(b"rport=40000".to_vec().into());
         response.set_typed_header("Via", SipHeaderValue::Via(vec![via]));
         let observed = observed_public_contact(
             &request,

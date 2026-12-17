@@ -1,5 +1,7 @@
 //! Typed SIP header representation, lookup, parsing, and serialization.
 
+use std::borrow::Cow;
+
 use bytes::BufMut;
 use sofia_msg::{
     Accept, AcceptCharset, AcceptEncoding, AcceptLanguage, ContentBase, ContentDisposition,
@@ -20,7 +22,9 @@ use crate::ext::{
     Privacy, RAck, RSeq, ReasonValue, ReferSub, ReferTo, ReferredBy, RemotePartyIdValue, Replaces,
     SecurityMechanism, SessionExpires, SubscriptionState,
 };
-use crate::syntax::{parse_comma_list, parse_word_at_word_prefix, trim_lws};
+use crate::syntax::{
+    encode_token_list_into, parse_comma_list, parse_word_at_word_prefix, put_u64_ascii, trim_lws,
+};
 
 /// Canonical SIP header name for a long or compact header spelling.
 ///
@@ -28,6 +32,33 @@ use crate::syntax::{parse_comma_list, parse_word_at_word_prefix, trim_lws};
 /// `Referred-By` in addition to all RFC forms listed in the porting contract.
 #[must_use]
 pub fn canonical_header_name(name: &[u8]) -> Option<&'static str> {
+    // The canonical capitalized spellings dominate real SIP traffic. Resolve
+    // them with a byte-slice match before the exhaustive case-insensitive
+    // compatibility chain below.
+    match name {
+        b"Via" => return Some("Via"),
+        b"Max-Forwards" => return Some("Max-Forwards"),
+        b"From" => return Some("From"),
+        b"To" => return Some("To"),
+        b"Call-ID" => return Some("Call-ID"),
+        b"CSeq" => return Some("CSeq"),
+        b"Contact" => return Some("Contact"),
+        b"Supported" => return Some("Supported"),
+        b"Allow" => return Some("Allow"),
+        b"Accept" => return Some("Accept"),
+        b"User-Agent" => return Some("User-Agent"),
+        b"Session-Expires" => return Some("Session-Expires"),
+        b"Content-Type" => return Some("Content-Type"),
+        b"Content-Length" => return Some("Content-Length"),
+        b"Route" => return Some("Route"),
+        b"Record-Route" => return Some("Record-Route"),
+        b"Expires" => return Some("Expires"),
+        b"Authorization" => return Some("Authorization"),
+        b"WWW-Authenticate" => return Some("WWW-Authenticate"),
+        b"Proxy-Authenticate" => return Some("Proxy-Authenticate"),
+        b"Proxy-Authorization" => return Some("Proxy-Authorization"),
+        _ => {}
+    }
     let compact_expansion: &[u8] = if name.len() == 1 {
         match name[0].to_ascii_lowercase() {
             b'a' => b"Accept-Contact",
@@ -195,9 +226,9 @@ pub enum SipHeaderValue {
     /// `Max-Forwards`.
     MaxForwards(MaxForwards),
     /// `From`.
-    From(Addr),
+    From(Box<Addr>),
     /// `To`.
-    To(Addr),
+    To(Box<Addr>),
     /// `Call-ID`.
     CallId(CallId),
     /// `CSeq`.
@@ -219,7 +250,7 @@ pub enum SipHeaderValue {
     /// `Date`.
     Date(Date),
     /// `Retry-After`.
-    RetryAfter(RetryAfter),
+    RetryAfter(Box<RetryAfter>),
     /// `Timestamp`.
     Timestamp(Timestamp),
     /// `Min-Expires`.
@@ -257,11 +288,11 @@ pub enum SipHeaderValue {
     /// `Unsupported`.
     Unsupported(TokenList),
     /// `Event`.
-    Event(Event),
+    Event(Box<Event>),
     /// `Allow-Events`.
     AllowEvents(AllowEvents),
     /// `Subscription-State`.
-    SubscriptionState(SubscriptionState),
+    SubscriptionState(Box<SubscriptionState>),
     /// `Proxy-Authenticate`.
     ProxyAuthenticate(MsgAuth),
     /// `Proxy-Authorization`.
@@ -279,15 +310,15 @@ pub enum SipHeaderValue {
     /// `Alert-Info` entries.
     AlertInfo(Vec<InfoUri>),
     /// `Reply-To`.
-    ReplyTo(ReplyTo),
+    ReplyTo(Box<ReplyTo>),
     /// `Warning`.
     Warning(Warning),
     /// `Refer-To`.
-    ReferTo(ReferTo),
+    ReferTo(Box<ReferTo>),
     /// `Referred-By`.
-    ReferredBy(ReferredBy),
+    ReferredBy(Box<ReferredBy>),
     /// `Replaces`.
-    Replaces(Replaces),
+    Replaces(Box<Replaces>),
     /// `Refer-Sub`.
     ReferSub(ReferSub),
     /// `Session-Expires`.
@@ -311,19 +342,19 @@ pub enum SipHeaderValue {
     /// `Remote-Party-ID` entries.
     RemotePartyId(Vec<RemotePartyIdValue>),
     /// `Identity`.
-    Identity(Identity),
+    Identity(Box<Identity>),
     /// `SIP-ETag`.
     SipETag(EntityTag),
     /// `SIP-If-Match`.
     SipIfMatch(EntityTag),
     /// `Content-Type`.
-    ContentType(ContentType),
+    ContentType(Box<ContentType>),
     /// `Content-Encoding`.
     ContentEncoding(ContentEncoding),
     /// `Content-Language`.
     ContentLanguage(ContentLanguage),
     /// `Content-Disposition`.
-    ContentDisposition(ContentDisposition),
+    ContentDisposition(Box<ContentDisposition>),
     /// `Content-Length`.
     ContentLength(ContentLength),
     /// `Content-Location`.
@@ -353,9 +384,57 @@ fn comma_only(input: &[u8]) -> bool {
 }
 
 impl SipHeaderValue {
+    pub(crate) fn singleton_bit(&self) -> Option<u64> {
+        Some(match self {
+            Self::MaxForwards(_) => 1 << 0,
+            Self::From(_) => 1 << 1,
+            Self::To(_) => 1 << 2,
+            Self::CallId(_) => 1 << 3,
+            Self::CSeq(_) => 1 << 4,
+            Self::RSeq(_) => 1 << 5,
+            Self::RAck(_) => 1 << 6,
+            Self::Expires(_) => 1 << 7,
+            Self::Date(_) => 1 << 8,
+            Self::RetryAfter(_) => 1 << 9,
+            Self::Timestamp(_) => 1 << 10,
+            Self::MinExpires(_) => 1 << 11,
+            Self::Subject(_) => 1 << 12,
+            Self::Priority(_) => 1 << 13,
+            Self::Organization(_) => 1 << 14,
+            Self::Server(_) => 1 << 15,
+            Self::UserAgent(_) => 1 << 16,
+            Self::Event(_) => 1 << 17,
+            Self::SubscriptionState(_) => 1 << 18,
+            Self::ReplyTo(_) => 1 << 19,
+            Self::ReferTo(_) => 1 << 20,
+            Self::ReferredBy(_) => 1 << 21,
+            Self::Replaces(_) => 1 << 22,
+            Self::ReferSub(_) => 1 << 23,
+            Self::SessionExpires(_) => 1 << 24,
+            Self::MinSE(_) => 1 << 25,
+            Self::Privacy(_) => 1 << 26,
+            Self::SipETag(_) => 1 << 27,
+            Self::SipIfMatch(_) => 1 << 28,
+            Self::ContentType(_) => 1 << 29,
+            Self::ContentDisposition(_) => 1 << 30,
+            Self::ContentLength(_) => 1 << 31,
+            Self::ContentLocation(_) => 1 << 32,
+            Self::ContentBase(_) => 1 << 33,
+            Self::ContentId(_) => 1 << 34,
+            Self::ContentMd5(_) => 1 << 35,
+            Self::ContentTransferEncoding(_) => 1 << 36,
+            Self::MimeVersion(_) => 1 << 37,
+            _ => return None,
+        })
+    }
+
     /// Parses a header value after long/compact name canonicalization.
     pub fn parse(canonical_name: &str, input: &[u8]) -> Result<Self> {
-        let input = trim_lws(input);
+        Self::parse_trimmed(canonical_name, trim_lws(input))
+    }
+
+    /// Parses a value whose surrounding linear whitespace is already trimmed.
+    pub(crate) fn parse_trimmed(canonical_name: &str, input: &[u8]) -> Result<Self> {
         match canonical_name {
             "Via" => Ok(Self::Via(Via::parse_list(input)?)),
             "Route" => Ok(Self::Route(parse_route_entries(input)?)),
@@ -363,8 +442,8 @@ impl SipHeaderValue {
             "Path" => Ok(Self::Path(parse_route_entries(input)?)),
             "Service-Route" => Ok(Self::ServiceRoute(parse_route_entries(input)?)),
             "Max-Forwards" => Ok(Self::MaxForwards(MaxForwards::parse(input)?)),
-            "From" => Ok(Self::From(Addr::parse(input)?)),
-            "To" => Ok(Self::To(Addr::parse(input)?)),
+            "From" => Ok(Self::From(Box::new(Addr::parse(input)?))),
+            "To" => Ok(Self::To(Box::new(Addr::parse(input)?))),
             "Call-ID" => Ok(Self::CallId(CallId::parse(input)?)),
             "CSeq" => Ok(Self::CSeq(CSeq::parse(input)?)),
             "Contact" => Ok(Self::Contact(Contact::parse_list(input)?)),
@@ -375,7 +454,7 @@ impl SipHeaderValue {
             "Reject-Contact" => Ok(Self::RejectContact(CallerPrefsValue::parse_list(input)?)),
             "Expires" => Ok(Self::Expires(Expires::parse(input)?)),
             "Date" => Ok(Self::Date(Date::parse(input)?)),
-            "Retry-After" => Ok(Self::RetryAfter(RetryAfter::parse(input)?)),
+            "Retry-After" => Ok(Self::RetryAfter(Box::new(RetryAfter::parse(input)?))),
             "Timestamp" => Ok(Self::Timestamp(Timestamp::parse(input)?)),
             "Min-Expires" => Ok(Self::MinExpires(MinExpires::parse(input)?)),
             "Subject" => Ok(Self::Subject(TextValue::parse(input)?)),
@@ -385,7 +464,10 @@ impl SipHeaderValue {
             "Server" => Ok(Self::Server(TextValue::parse(input)?)),
             "User-Agent" => Ok(Self::UserAgent(TextValue::parse(input)?)),
             "In-Reply-To" => Ok(Self::InReplyTo(TokenList {
-                items: parse_comma_list(input, parse_word_at_word_prefix)?,
+                items: parse_comma_list(input, parse_word_at_word_prefix)?
+                    .iter()
+                    .map(|item| crate::core::Token::from_slice(item))
+                    .collect(),
             })),
             "Accept" => Ok(Self::Accept(if comma_only(input) {
                 Accept::default()
@@ -412,9 +494,11 @@ impl SipHeaderValue {
             "Proxy-Require" => Ok(Self::ProxyRequire(TokenList::parse(input)?)),
             "Supported" => Ok(Self::Supported(TokenList::parse(input)?)),
             "Unsupported" => Ok(Self::Unsupported(TokenList::parse(input)?)),
-            "Event" => Ok(Self::Event(Event::parse(input)?)),
+            "Event" => Ok(Self::Event(Box::new(Event::parse(input)?))),
             "Allow-Events" => Ok(Self::AllowEvents(TokenList::parse(input)?)),
-            "Subscription-State" => Ok(Self::SubscriptionState(SubscriptionState::parse(input)?)),
+            "Subscription-State" => Ok(Self::SubscriptionState(Box::new(
+                SubscriptionState::parse(input)?,
+            ))),
             "Proxy-Authenticate" => Ok(Self::ProxyAuthenticate(map_msg(MsgAuth::parse(input))?)),
             "Proxy-Authorization" => Ok(Self::ProxyAuthorization(map_msg(MsgAuth::parse(input))?)),
             "Authorization" => Ok(Self::Authorization(map_msg(MsgAuth::parse(input))?)),
@@ -425,11 +509,11 @@ impl SipHeaderValue {
             }
             "Error-Info" => Ok(Self::ErrorInfo(InfoUri::parse_list(input)?)),
             "Alert-Info" => Ok(Self::AlertInfo(InfoUri::parse_list(input)?)),
-            "Reply-To" => Ok(Self::ReplyTo(Addr::parse(input)?)),
+            "Reply-To" => Ok(Self::ReplyTo(Box::new(Addr::parse(input)?))),
             "Warning" => Ok(Self::Warning(map_msg(Warning::parse(input))?)),
-            "Refer-To" => Ok(Self::ReferTo(ReferTo::parse(input)?)),
-            "Referred-By" => Ok(Self::ReferredBy(ReferredBy::parse(input)?)),
-            "Replaces" => Ok(Self::Replaces(Replaces::parse(input)?)),
+            "Refer-To" => Ok(Self::ReferTo(Box::new(ReferTo::parse(input)?))),
+            "Referred-By" => Ok(Self::ReferredBy(Box::new(ReferredBy::parse(input)?))),
+            "Replaces" => Ok(Self::Replaces(Box::new(Replaces::parse(input)?))),
             "Refer-Sub" => Ok(Self::ReferSub(ReferSub::parse(input)?)),
             "Session-Expires" => Ok(Self::SessionExpires(SessionExpires::parse(input)?)),
             "Min-SE" => Ok(Self::MinSE(MinSE::parse(input)?)),
@@ -441,19 +525,21 @@ impl SipHeaderValue {
             "P-Asserted-Identity" => Ok(Self::PAssertedIdentity(parse_pidentity(input)?)),
             "P-Preferred-Identity" => Ok(Self::PPreferredIdentity(parse_pidentity(input)?)),
             "Remote-Party-ID" => Ok(Self::RemotePartyId(RemotePartyIdValue::parse_list(input)?)),
-            "Identity" => Ok(Self::Identity(Identity::parse(input)?)),
+            "Identity" => Ok(Self::Identity(Box::new(Identity::parse(input)?))),
             "SIP-ETag" => Ok(Self::SipETag(EntityTag::parse(input)?)),
             "SIP-If-Match" => Ok(Self::SipIfMatch(EntityTag::parse(input)?)),
-            "Content-Type" => Ok(Self::ContentType(map_msg(ContentType::parse(input))?)),
+            "Content-Type" => Ok(Self::ContentType(Box::new(map_msg(ContentType::parse(
+                input,
+            ))?))),
             "Content-Encoding" => Ok(Self::ContentEncoding(map_msg(ContentEncoding::parse(
                 input,
             ))?)),
             "Content-Language" => Ok(Self::ContentLanguage(map_msg(ContentLanguage::parse(
                 input,
             ))?)),
-            "Content-Disposition" => Ok(Self::ContentDisposition(map_msg(
+            "Content-Disposition" => Ok(Self::ContentDisposition(Box::new(map_msg(
                 ContentDisposition::parse(input),
-            )?)),
+            )?))),
             "Content-Length" => Ok(Self::ContentLength(map_msg(ContentLength::parse(input))?)),
             "Content-Location" => Ok(Self::ContentLocation(map_msg(ContentLocation::parse(
                 input,
@@ -555,6 +641,45 @@ impl SipHeaderValue {
         }
     }
 
+    pub(crate) fn encode_with_compact_into(&self, compact: bool, out: &mut impl BufMut) {
+        match self {
+            Self::Via(items) => Via::encode_list_into(items, compact, out),
+            Self::Contact(items) => Contact::encode_list_into(items, compact, out),
+            Self::From(value) | Self::To(value) | Self::ReplyTo(value) => {
+                value.encode_with_compact_into(compact, out);
+            }
+            Self::RequestDisposition(value)
+            | Self::InReplyTo(value)
+            | Self::Allow(value)
+            | Self::Require(value)
+            | Self::ProxyRequire(value)
+            | Self::Supported(value)
+            | Self::Unsupported(value)
+            | Self::AllowEvents(value) => {
+                encode_token_list_into(&value.items, compact, out);
+            }
+            Self::CallId(value) => out.put_slice(&value.id),
+            Self::CSeq(value) => {
+                put_u64_ascii(u64::from(value.sequence), out);
+                out.put_u8(b' ');
+                out.put_slice(value.method.as_str().as_bytes());
+            }
+            Self::MaxForwards(value) => put_u64_ascii(u64::from(value.0), out),
+            Self::Subject(value)
+            | Self::Organization(value)
+            | Self::Server(value)
+            | Self::UserAgent(value) => out.put_slice(&value.0),
+            _ => {
+                let encoded = if compact {
+                    self.encode_compact()
+                } else {
+                    self.encode()
+                };
+                out.put_slice(&encoded);
+            }
+        }
+    }
+
     /// Returns true when this is an unknown or extension header.
     #[must_use]
     pub fn is_unknown(&self) -> bool {
@@ -567,18 +692,18 @@ impl SipHeaderValue {
 pub struct SipHeader {
     /// Canonical long header name for known headers; original spelling for
     /// unknown extension headers.
-    pub name: String,
+    pub name: Cow<'static, str>,
     /// Typed or raw value.
     pub value: SipHeaderValue,
 }
 
-fn join_compact(items: impl IntoIterator<Item = Vec<u8>>) -> Vec<u8> {
+fn join_compact<T: AsRef<[u8]>>(items: impl IntoIterator<Item = T>) -> Vec<u8> {
     let mut out = Vec::new();
     for (index, item) in items.into_iter().enumerate() {
         if index > 0 {
             out.push(b',');
         }
-        out.extend_from_slice(&item);
+        out.extend_from_slice(item.as_ref());
     }
     out
 }
@@ -613,8 +738,15 @@ fn encode_warning_compact(warning: &Warning) -> Vec<u8> {
     }))
 }
 
-fn token_items_compact(items: &[Vec<u8>]) -> Vec<u8> {
-    join_compact(items.iter().cloned())
+fn token_items_compact<T: AsRef<[u8]> + Clone>(items: &[T]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(item.as_ref());
+    }
+    out
 }
 
 impl SipHeaderValue {
@@ -681,7 +813,7 @@ impl SipHeaderValue {
 impl SipHeader {
     /// Creates a header from a canonical name and typed value.
     #[must_use]
-    pub fn new(name: impl Into<String>, value: SipHeaderValue) -> Self {
+    pub fn new(name: impl Into<Cow<'static, str>>, value: SipHeaderValue) -> Self {
         Self {
             name: name.into(),
             value,
@@ -691,7 +823,7 @@ impl SipHeader {
     /// Parses one header using a long or compact header name.
     pub fn parse(name: &[u8], input: &[u8]) -> Result<Self> {
         let Some(canonical) = canonical_header_name(name) else {
-            let name = String::from_utf8_lossy(trim_lws(name)).into_owned();
+            let name = Cow::Owned(String::from_utf8_lossy(trim_lws(name)).into_owned());
             return Ok(Self::new(
                 name,
                 SipHeaderValue::Unknown(trim_lws(input).to_vec()),
@@ -712,26 +844,12 @@ impl SipHeader {
     /// Encodes `Name: value` without CRLF, optionally using compact names.
     #[must_use]
     pub fn encode_with_compact(&self, compact: bool) -> Vec<u8> {
-        let value = if compact {
-            self.value.encode_compact()
-        } else {
-            self.value.encode()
-        };
-        let mut out = Vec::with_capacity(self.name.len() + value.len() + 2);
-        self.encode_parts_into(compact, &value, &mut out);
+        let mut out = Vec::with_capacity(self.name.len() + 64);
+        self.encode_with_compact_into(compact, &mut out);
         out
     }
 
     pub(crate) fn encode_with_compact_into(&self, compact: bool, out: &mut impl BufMut) {
-        let value = if compact {
-            self.value.encode_compact()
-        } else {
-            self.value.encode()
-        };
-        self.encode_parts_into(compact, &value, out);
-    }
-
-    fn encode_parts_into(&self, compact: bool, value: &[u8], out: &mut impl BufMut) {
         if compact {
             if let Some(short) = compact_header_name(&self.name) {
                 out.put_u8(short);
@@ -743,7 +861,7 @@ impl SipHeader {
             out.put_slice(self.name.as_bytes());
             out.put_slice(b": ");
         }
-        out.put_slice(value);
+        self.value.encode_with_compact_into(compact, out);
     }
 }
 

@@ -398,7 +398,7 @@ fn torture_file_url_with_empty_authority() {
 
     let mut expected = manual_url(UrlScheme::File);
     expected.root = true;
-    expected.host = Some(String::new());
+    expected.host = Some(Default::default());
     expected.path = Some("foo/bar".into());
 
     assert_eq!(url.host.as_deref(), Some(""));

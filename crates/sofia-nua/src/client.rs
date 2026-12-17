@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use sofia_iptsec::AuthCredentials;
+use sofia_msg::MsgParam;
 use sofia_nta::OutgoingHandle;
 use sofia_sip::{
     CallId, EntityTag, MinSE, ReferTo, SessionExpires, SipHeaderValue, SipMessage, SipMethod,
@@ -44,20 +45,20 @@ impl Actor {
             // from the start rather than assigned inside the transaction
             // layer.
             let tag = crate::util::unique_token().into_bytes();
-            let mut param = b"tag=".to_vec();
+            let mut param = MsgParam::from_slice(b"tag=");
             param.extend_from_slice(&tag);
             from.params.push(param);
-            from.tag = Some(tag);
+            from.tag = Some(MsgParam::from_slice(&tag));
         }
-        message.set_typed_header("From", SipHeaderValue::From(from));
-        message.set_typed_header("To", SipHeaderValue::To(to_addr(to_uri)?));
+        message.set_typed_header("From", SipHeaderValue::From(Box::new(from)));
+        message.set_typed_header("To", SipHeaderValue::To(Box::new(to_addr(to_uri)?)));
         // The Call-ID belongs to the user agent, not the transaction layer:
         // dialog identity is registered before the request is sent, and the
         // peer may answer faster than the transaction completes locally.
         message.set_typed_header(
             "Call-ID",
             SipHeaderValue::CallId(CallId {
-                id: crate::util::unique_token().into_bytes(),
+                id: crate::util::unique_token().as_bytes().into(),
             }),
         );
         // The same holds for the opening CSeq: the early dialog leg is seeded
@@ -368,9 +369,12 @@ impl Actor {
         let mut message = SipMessage::request_str(SipMethod::Register, &registration.registrar)?;
         message.set_typed_header(
             "From",
-            SipHeaderValue::From(parse_addr(&self.config.from_uri)?),
+            SipHeaderValue::From(Box::new(parse_addr(&self.config.from_uri)?)),
         );
-        message.set_typed_header("To", SipHeaderValue::To(parse_addr(&self.config.from_uri)?));
+        message.set_typed_header(
+            "To",
+            SipHeaderValue::To(Box::new(parse_addr(&self.config.from_uri)?)),
+        );
         let sequence = registration.allocate_cseq();
         message.set_typed_header(
             "CSeq",
@@ -382,7 +386,11 @@ impl Actor {
         message.set_typed_header(
             "Call-ID",
             SipHeaderValue::CallId(CallId {
-                id: registration.call_id.clone().expect("call id initialized"),
+                id: registration
+                    .call_id
+                    .clone()
+                    .expect("call id initialized")
+                    .into(),
             }),
         );
         let expires = if unregister {
@@ -400,8 +408,8 @@ impl Actor {
         let mut contact = contact_from_uri(&contact_uri)?;
         crate::outbound::apply_outbound_contact_params(&mut contact, &self.config.outbound);
         if unregister {
-            contact.params.push(b"expires=0".to_vec());
-            contact.expires = Some(b"0".to_vec());
+            contact.params.push(MsgParam::from_slice(b"expires=0"));
+            contact.expires = Some(MsgParam::from_slice(b"0"));
         }
         message.set_typed_header("Contact", SipHeaderValue::Contact(vec![contact]));
         if !self.config.supported.is_empty() {
@@ -776,7 +784,10 @@ impl Actor {
                 message
             }
         };
-        message.set_typed_header("Event", SipHeaderValue::Event(event_header(&event)));
+        message.set_typed_header(
+            "Event",
+            SipHeaderValue::Event(Box::new(event_header(&event))),
+        );
         message.set_typed_header("Expires", SipHeaderValue::Expires(expires_header(expires)));
         let accept = if event.eq_ignore_ascii_case("refer") {
             "message/sipfrag"
@@ -902,12 +913,15 @@ impl Actor {
             })?;
             message.set_typed_header(
                 "Subscription-State",
-                SipHeaderValue::SubscriptionState(wire),
+                SipHeaderValue::SubscriptionState(Box::new(wire)),
             );
             notifier.notify_count = notifier.notify_count.wrapping_add(1);
             (message, notifier.event.clone())
         };
-        message.set_typed_header("Event", SipHeaderValue::Event(event_header(&event)));
+        message.set_typed_header(
+            "Event",
+            SipHeaderValue::Event(Box::new(event_header(&event))),
+        );
         set_payload(&mut message, &content_type, body)?;
         let result = self
             .send_request_tracked(handle_id, message, PendingKind::Notify, shutdown)
@@ -1042,11 +1056,11 @@ impl Actor {
         let url = Url::parse(&refer_to)?;
         message.set_typed_header(
             "Refer-To",
-            SipHeaderValue::ReferTo(ReferTo {
+            SipHeaderValue::ReferTo(Box::new(ReferTo {
                 display: None,
                 url,
                 params: Vec::new(),
-            }),
+            })),
         );
         {
             let handle = self
@@ -1148,7 +1162,10 @@ impl Actor {
             true,
             &self.contact_uri_for_requests(),
         )?;
-        message.set_typed_header("Event", SipHeaderValue::Event(event_header(&event)));
+        message.set_typed_header(
+            "Event",
+            SipHeaderValue::Event(Box::new(event_header(&event))),
+        );
         message.set_typed_header("Expires", SipHeaderValue::Expires(expires_header(expires)));
         if let Some(etag) = etag {
             message.set_typed_header(
@@ -1232,8 +1249,10 @@ impl Actor {
             "Session-Expires",
             SipHeaderValue::SessionExpires(SessionExpires {
                 delta: required,
-                params: vec![format!("refresher={refresher}").into_bytes()],
-                refresher: Some(refresher.into_bytes()),
+                params: vec![MsgParam::from_slice(
+                    format!("refresher={refresher}").as_bytes(),
+                )],
+                refresher: Some(refresher.as_bytes().into()),
             }),
         );
         request.set_typed_header(

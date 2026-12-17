@@ -751,7 +751,9 @@ impl AuthModule {
         match self.scheme {
             AuthScheme::Basic => MsgAuth::new(
                 b"Basic".to_vec(),
-                vec![format!("realm={}", quote_string(&self.realm)).into_bytes()],
+                vec![format!("realm={}", quote_string(&self.realm))
+                    .into_bytes()
+                    .into()],
             ),
             AuthScheme::Digest => {
                 let nonce = self.generate_nonce_at(false, now);
@@ -983,9 +985,9 @@ impl AuthModule {
         if self.scheme == AuthScheme::Digest && self.send_nextnonce {
             let nextnonce = self.generate_nonce_at(true, now);
             status.authentication_info =
-                Some(vec![
-                    format!("nextnonce={}", quote_string(&nextnonce)).into_bytes()
-                ]);
+                Some(vec![format!("nextnonce={}", quote_string(&nextnonce))
+                    .into_bytes()
+                    .into()]);
         }
         status
     }

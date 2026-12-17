@@ -1,5 +1,6 @@
 //! Asynchronous transaction agent.
 
+use sofia_msg::parser_util::MsgParam;
 use sofia_msg::ContentLength;
 use sofia_sip::{
     Addr, CSeq, CallId, RAck, SipHeader, SipHeaderValue, SipMessage, SipMethod, SipVersion,
@@ -300,11 +301,11 @@ impl NtaAgent {
         if local.tag.is_none() {
             let tag = transaction.inner().transaction_tag().into_bytes();
             local.params.push({
-                let mut param = b"tag=".to_vec();
+                let mut param = MsgParam::from_slice(b"tag=");
                 param.extend_from_slice(&tag);
                 param
             });
-            local.tag = Some(tag);
+            local.tag = Some(MsgParam::from_slice(&tag));
         }
         let leg = Leg::new_dialog(local, remote, call_id);
         if let Some(cseq) = request.cseq() {
@@ -318,7 +319,7 @@ impl NtaAgent {
         let target = request
             .contacts()
             .first()
-            .map(|contact| contact.url.clone());
+            .map(|contact| (*contact.url).clone());
         if !record_routes.is_empty() || target.is_some() {
             leg.server_route(&record_routes, target);
         }
@@ -529,7 +530,7 @@ impl NtaAgent {
             let target = response
                 .contacts()
                 .first()
-                .map(|contact| contact.url.clone());
+                .map(|contact| (*contact.url).clone());
             if !record_routes.is_empty() || target.is_some() {
                 leg.client_route(&record_routes, target);
             }
@@ -625,7 +626,7 @@ impl NtaAgent {
             let target = response
                 .contacts()
                 .first()
-                .map(|contact| contact.url.clone())
+                .map(|contact| (*contact.url).clone())
                 .or_else(|| request.request_line().map(|line| line.uri.clone()));
             if !record_routes.is_empty() || target.is_some() {
                 leg.client_route(&record_routes, target);
@@ -670,7 +671,7 @@ impl NtaAgent {
             cseq.sequence = invite_cseq.sequence;
         }
         if let Some(to) = response.to() {
-            ack.set_typed_header("To", SipHeaderValue::To(to.clone()));
+            ack.set_typed_header("To", SipHeaderValue::To(Box::new(to.clone())));
         }
         let routing_uri = strict_route_request_uri(leg, &ack);
         self.send_transactionless_request(ack, routing_uri.as_ref())
@@ -947,7 +948,7 @@ impl NtaAgent {
             if let Some(user_agent) = &self.core.config.user_agent {
                 request.set_typed_header(
                     "User-Agent",
-                    SipHeaderValue::UserAgent(TextValue(user_agent.as_bytes().to_vec())),
+                    SipHeaderValue::UserAgent(TextValue(user_agent.as_bytes().into())),
                 );
             }
         }
@@ -955,7 +956,7 @@ impl NtaAgent {
             request.set_typed_header(
                 "Call-ID",
                 SipHeaderValue::CallId(CallId {
-                    id: crate::branch::generate_tag().into_bytes(),
+                    id: crate::branch::generate_tag().as_bytes().into(),
                 }),
             );
         }
@@ -976,12 +977,12 @@ impl NtaAgent {
                 .clone();
             request.set_typed_header(
                 "To",
-                SipHeaderValue::To(Addr {
+                SipHeaderValue::To(Box::new(Addr {
                     display: None,
-                    url: uri,
+                    url: Box::new(uri),
                     params: Vec::new(),
                     tag: None,
-                }),
+                })),
             );
         }
         let has_from = request.header("From").is_some();
@@ -995,8 +996,9 @@ impl NtaAgent {
         {
             if from.tag.is_none() {
                 let tag = crate::branch::generate_tag();
-                from.params.push(format!("tag={tag}").into_bytes());
-                from.tag = Some(tag.into_bytes());
+                from.params
+                    .push(MsgParam::from_slice(format!("tag={tag}").as_bytes()));
+                from.tag = Some(MsgParam::from_slice(tag.as_bytes()));
             }
         }
         if method == SipMethod::Invite && self.core.config.invite_100rel {
@@ -1025,12 +1027,12 @@ impl NtaAgent {
                     ..
                 }) = request.header_mut("Supported")
                 {
-                    list.items.push(b"100rel".to_vec());
+                    list.items.push(sofia_sip::Token::from_slice(b"100rel"));
                 } else {
                     request.set_typed_header(
                         "Supported",
                         SipHeaderValue::Supported(sofia_sip::TokenList {
-                            items: vec![b"100rel".to_vec()],
+                            items: vec![sofia_sip::Token::from_slice(b"100rel")],
                         }),
                     );
                 }
@@ -1050,7 +1052,7 @@ impl NtaAgent {
         request: &SipMessage,
         routing_uri: Option<&Url>,
     ) -> Result<Vec<OutboundTarget>> {
-        let first_route = request.routes().first().map(|route| route.url.clone());
+        let first_route = request.routes().first().map(|route| (*route.url).clone());
         let uri = self
             .core
             .config
@@ -1568,7 +1570,7 @@ fn apply_response_dialog_routing(leg: &Leg, request: &SipMessage, response: &Sip
     let target = response
         .contacts()
         .first()
-        .map(|contact| contact.url.clone());
+        .map(|contact| (*contact.url).clone());
     let cseq = request.cseq().map(|cseq| cseq.sequence);
     let dialog_creating = request.to().and_then(|to| to.tag.as_ref()).is_none();
     if dialog_creating {

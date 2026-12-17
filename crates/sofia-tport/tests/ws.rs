@@ -30,7 +30,7 @@ async fn ws_rfc7118_sip_message_exchange() {
         .expect("server event channel closed");
     assert_eq!(request.protocol, TransportProtocol::Ws);
     assert_eq!(
-        request.message.header(b"call-id").unwrap().value,
+        request.message.header(b"call-id").unwrap().value.as_ref(),
         b"ws-call-1"
     );
     assert!(request.message.start_line.is_request());
@@ -79,7 +79,7 @@ async fn ws_binary_frames_carry_non_utf8_bodies() {
         .expect("binary-frame message missing")
         .unwrap();
     assert_eq!(
-        received.message.header(b"call-id").unwrap().value,
+        received.message.header(b"call-id").unwrap().value.as_ref(),
         b"ws-binary-1"
     );
     assert_eq!(received.message.body.as_ref(), body);
@@ -194,7 +194,7 @@ async fn wss_secure_message_exchange() {
         .unwrap();
     assert_eq!(request.protocol, TransportProtocol::Wss);
     assert_eq!(
-        request.message.header(b"call-id").unwrap().value,
+        request.message.header(b"call-id").unwrap().value.as_ref(),
         b"wss-call-1"
     );
 
@@ -234,7 +234,7 @@ async fn ws_multiple_frames_over_one_connection() {
             .expect("WebSocket frame message missing")
             .unwrap();
         assert_eq!(
-            message.message.header(b"call-id").unwrap().value,
+            message.message.header(b"call-id").unwrap().value.as_ref(),
             call_id.as_bytes()
         );
     }
@@ -287,7 +287,7 @@ async fn ws_virtual_hosts_on_one_socket_use_separate_connections() {
             .expect("virtual-host message missing")
             .unwrap();
         assert_eq!(
-            message.message.header(b"call-id").unwrap().value,
+            message.message.header(b"call-id").unwrap().value.as_ref(),
             expected.as_bytes()
         );
     }
@@ -329,7 +329,7 @@ async fn wss_address_only_send_reuses_dns_named_connection() {
         .expect("server did not receive the message")
         .unwrap();
     assert_eq!(
-        message.message.header(b"call-id").unwrap().value,
+        message.message.header(b"call-id").unwrap().value.as_ref(),
         b"wss-dns-reuse"
     );
 

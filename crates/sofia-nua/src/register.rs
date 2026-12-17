@@ -165,7 +165,7 @@ mod tests {
         let mut contact = Contact::parse_list(b"<sip:alice@example.com>;expires=22")
             .expect("contact")
             .remove(0);
-        contact.expires = Some(b"22".to_vec());
+        contact.expires = Some(b"22".to_vec().into());
         response.set_typed_header("Contact", SipHeaderValue::Contact(vec![contact]));
         assert_eq!(granted_register_expires(&response, 10), 22);
         assert_eq!(

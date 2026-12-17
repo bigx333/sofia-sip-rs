@@ -315,7 +315,7 @@ pub fn sip_aor_strip(url: &mut Url) -> bool {
         let params = strip_url_transport_params(&params);
         let params = strip_url_param(&params, "lr");
         if !params.is_empty() {
-            url.params = Some(params);
+            url.params = Some(params.into());
         }
     }
     *url != original
@@ -492,7 +492,7 @@ fn create_route_entry(route_url: &Url, maddr: Option<&Url>) -> RouteEntry {
 
     RouteEntry {
         display: None,
-        url,
+        url: Box::new(url),
         params: Vec::new(),
         comment: None,
     }

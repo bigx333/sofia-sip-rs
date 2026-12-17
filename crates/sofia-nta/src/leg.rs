@@ -23,9 +23,9 @@ pub struct LegId {
     /// Call-ID bytes.
     pub call_id: Vec<u8>,
     /// Local endpoint tag.
-    pub local_tag: Option<Vec<u8>>,
+    pub local_tag: Option<MsgParam>,
     /// Remote endpoint tag.
-    pub remote_tag: Option<Vec<u8>>,
+    pub remote_tag: Option<MsgParam>,
 }
 
 impl LegId {
@@ -33,8 +33,8 @@ impl LegId {
     #[must_use]
     pub fn new(
         call_id: impl Into<Vec<u8>>,
-        local_tag: Option<Vec<u8>>,
-        remote_tag: Option<Vec<u8>>,
+        local_tag: Option<MsgParam>,
+        remote_tag: Option<MsgParam>,
     ) -> Self {
         Self {
             call_id: call_id.into(),
@@ -203,7 +203,7 @@ impl Leg {
         if let Some(local) = &mut state.local {
             set_tag(local, &tag);
         }
-        self.id.lock().expect("leg mutex poisoned").local_tag = Some(tag);
+        self.id.lock().expect("leg mutex poisoned").local_tag = Some(MsgParam::from_slice(&tag));
     }
 
     /// Updates the remote address/tag after dialog establishment.
@@ -215,7 +215,7 @@ impl Leg {
 
     /// Updates the remote target from a Contact header entry.
     pub fn set_remote_target(&self, contact: &sofia_sip::Contact) {
-        self.state.lock().expect("leg mutex poisoned").remote_target = Some(contact.url.clone());
+        self.state.lock().expect("leg mutex poisoned").remote_target = Some((*contact.url).clone());
     }
 
     /// Updates the remote target only when the response's request sequence is
@@ -229,7 +229,7 @@ impl Leg {
     ) {
         let mut state = self.state.lock().expect("leg mutex poisoned");
         if target_update_is_fresh(state.target_update_cseq, cseq) {
-            state.remote_target = Some(contact.url.clone());
+            state.remote_target = Some((*contact.url).clone());
             if let Some(cseq) = cseq {
                 state.target_update_cseq = Some(cseq);
             }
@@ -324,17 +324,17 @@ impl Leg {
         let target = state
             .remote_target
             .clone()
-            .unwrap_or_else(|| remote.url.clone());
+            .unwrap_or_else(|| (*remote.url).clone());
         let request_uri;
         if routes.is_empty() || state.loose_route {
             request_uri = target;
         } else {
             let first = routes.remove(0);
-            request_uri = first.url;
+            request_uri = *first.url;
             if !target.host.as_deref().unwrap_or_default().is_empty() {
                 routes.push(NameAddr {
                     display: None,
-                    url: target,
+                    url: Box::new(target),
                     params: Vec::new(),
                     comment: None,
                 });
@@ -350,12 +350,18 @@ impl Leg {
         };
 
         let mut message = SipMessage::request(method.clone(), request_uri);
-        message.set_typed_header("From", SipHeaderValue::From(local));
-        message.set_typed_header("To", SipHeaderValue::To(remote));
+        message.set_typed_header("From", SipHeaderValue::From(Box::new(local)));
+        message.set_typed_header("To", SipHeaderValue::To(Box::new(remote)));
         message.set_typed_header(
             "Call-ID",
             SipHeaderValue::CallId(CallId {
-                id: self.id.lock().expect("leg mutex poisoned").call_id.clone(),
+                id: self
+                    .id
+                    .lock()
+                    .expect("leg mutex poisoned")
+                    .call_id
+                    .as_slice()
+                    .into(),
             }),
         );
         message.set_typed_header("CSeq", SipHeaderValue::CSeq(CSeq { sequence, method }));
@@ -369,7 +375,7 @@ impl Leg {
         if let Some(user_agent) = &config.user_agent {
             message.set_typed_header(
                 "User-Agent",
-                SipHeaderValue::UserAgent(TextValue(user_agent.as_bytes().to_vec())),
+                SipHeaderValue::UserAgent(TextValue(user_agent.as_bytes().into())),
             );
         }
         message.set_typed_header(
@@ -396,10 +402,10 @@ fn set_tag(addr: &mut Addr, tag: &[u8]) {
             .collect::<Vec<u8>>()
             .eq_ignore_ascii_case(b"tag")
     });
-    let mut param: MsgParam = b"tag=".to_vec();
+    let mut param = MsgParam::from_slice(b"tag=");
     param.extend_from_slice(tag);
     addr.params.push(param);
-    addr.tag = Some(tag.to_vec());
+    addr.tag = Some(MsgParam::from_slice(tag));
 }
 
 fn route_is_loose(entry: &RouteEntry) -> bool {
@@ -417,8 +423,8 @@ fn target_update_is_fresh(current: Option<u32>, incoming: Option<u32>) -> bool {
     }
 }
 
-fn tags_match(expected: &Option<Vec<u8>>, actual: Option<&Vec<u8>>) -> bool {
-    expected.as_ref() == actual
+fn tags_match(expected: &Option<MsgParam>, actual: Option<&MsgParam>) -> bool {
+    expected.as_ref().map(|tag| tag.as_slice()) == actual.map(|tag| tag.as_slice())
 }
 
 /// A synchronized table of dialog and destination legs.
@@ -460,8 +466,8 @@ impl LegTable {
         let exact = self.exact.lock().expect("leg table mutex poisoned");
         let exact_id = LegId::new(
             call_id.to_vec(),
-            local_tag.map(<[u8]>::to_vec),
-            remote_tag.map(<[u8]>::to_vec),
+            local_tag.map(MsgParam::from_slice),
+            remote_tag.map(MsgParam::from_slice),
         );
         if let Some(leg) = exact.iter().find(|leg| leg.id() == exact_id) {
             return Some(leg.clone());
@@ -588,8 +594,8 @@ mod tests {
             first.cseq().unwrap().sequence + 1,
             second.cseq().unwrap().sequence
         );
-        assert_eq!(first.from().unwrap().tag, Some(b"local".to_vec()));
-        assert_eq!(first.to().unwrap().tag, Some(b"remote".to_vec()));
+        assert_eq!(first.from().unwrap().tag.as_deref(), Some(&b"local"[..]));
+        assert_eq!(first.to().unwrap().tag.as_deref(), Some(&b"remote"[..]));
     }
 
     #[test]

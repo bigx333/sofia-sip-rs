@@ -40,7 +40,7 @@ async fn tcp_fragmented_sip_message_is_reassembled() {
     assert_eq!(message.protocol, TransportProtocol::Tcp);
     assert_eq!(message.remote_addr, raw.local_addr().unwrap());
     assert_eq!(
-        message.message.header(b"call-id").unwrap().value,
+        message.message.header(b"call-id").unwrap().value.as_ref(),
         b"tcp-frag-1"
     );
     assert!(message.message.start_line.is_request());
@@ -70,11 +70,11 @@ async fn tcp_pipelined_messages_are_split_correctly() {
         .expect("second pipelined message missing")
         .unwrap();
     assert_eq!(
-        first.message.header(b"call-id").unwrap().value,
+        first.message.header(b"call-id").unwrap().value.as_ref(),
         b"tcp-pipe-1"
     );
     assert_eq!(
-        second.message.header(b"call-id").unwrap().value,
+        second.message.header(b"call-id").unwrap().value.as_ref(),
         b"tcp-pipe-2"
     );
 
@@ -108,7 +108,7 @@ async fn tcp_connection_reuse_for_bidirectional_exchange() {
             .expect("response missing")
             .unwrap();
         assert_eq!(
-            response.message.header(b"call-id").unwrap().value,
+            response.message.header(b"call-id").unwrap().value.as_ref(),
             call_id.as_bytes()
         );
     }
@@ -174,7 +174,7 @@ async fn tcp_keepalive_whitespace_does_not_break_following_message() {
         .expect("message after keepalive whitespace missing")
         .unwrap();
     assert_eq!(
-        message.message.header(b"call-id").unwrap().value,
+        message.message.header(b"call-id").unwrap().value.as_ref(),
         b"tcp-keepalive-msg"
     );
 
@@ -289,7 +289,7 @@ async fn tcp_close_delimited_message_completes_at_eof() {
         .expect("close-delimited message missing")
         .unwrap();
     assert_eq!(
-        message.message.header(b"call-id").unwrap().value,
+        message.message.header(b"call-id").unwrap().value.as_ref(),
         b"tcp-close-1"
     );
     assert!(message.message.body.is_empty());
@@ -433,7 +433,7 @@ async fn tcp_oversized_complete_message_drops_connection() {
         .expect("control message missing")
         .unwrap();
     assert_eq!(
-        control.message.header(b"call-id").unwrap().value,
+        control.message.header(b"call-id").unwrap().value.as_ref(),
         b"tcp-size-ok"
     );
 

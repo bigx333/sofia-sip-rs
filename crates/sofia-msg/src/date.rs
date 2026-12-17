@@ -12,7 +12,7 @@ const DAY_SECONDS: u64 = 86_400;
 const SATURATED_DATE: u64 = 0xfdee_fb80;
 
 fn c_prefix(bytes: &[u8]) -> &[u8] {
-    match bytes.iter().position(|&byte| byte == 0) {
+    match memchr::memchr(0, bytes) {
         Some(nul) => &bytes[..nul],
         None => bytes,
     }

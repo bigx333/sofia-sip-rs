@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
+use sofia_msg::MsgParam;
 use sofia_nea::SubState;
 use sofia_nta::{IncomingHandle, Leg, NtaEvent};
 use sofia_sip::{EntityTag, SipHeaderValue, SipMessage, SipMethod};
@@ -1170,9 +1171,9 @@ impl Actor {
                             .iter()
                             .any(|param| param.starts_with(b"pub-gruu="))
                     {
-                        contact
-                            .params
-                            .push(format!("pub-gruu=\"{aor};gr\"").into_bytes());
+                        contact.params.push(MsgParam::from_slice(
+                            format!("pub-gruu=\"{aor};gr\"").as_bytes(),
+                        ));
                     }
                 }
             }
@@ -1225,13 +1226,14 @@ impl Actor {
                 }) = response.header_mut("Contact")
                 {
                     for contact in contacts {
-                        contact.expires = Some(expires.to_string().into_bytes());
+                        contact.expires =
+                            Some(MsgParam::from_slice(expires.to_string().as_bytes()));
                         contact
                             .params
                             .retain(|param| !param.starts_with(b"expires="));
-                        contact
-                            .params
-                            .push(format!("expires={expires}").into_bytes());
+                        contact.params.push(MsgParam::from_slice(
+                            format!("expires={expires}").as_bytes(),
+                        ));
                     }
                 }
             }
@@ -1696,7 +1698,7 @@ impl Actor {
                     let target = response
                         .contacts()
                         .first()
-                        .map(|contact| contact.url.clone());
+                        .map(|contact| (*contact.url).clone());
                     if !record_routes.is_empty() || target.is_some() {
                         dialog.leg.client_route(&record_routes, target);
                     }
@@ -1971,7 +1973,7 @@ impl Actor {
                     let target = response
                         .contacts()
                         .first()
-                        .map(|contact| contact.url.clone());
+                        .map(|contact| (*contact.url).clone());
                     if !record_routes.is_empty() || target.is_some() {
                         dialog.leg.client_route(&record_routes, target);
                     }

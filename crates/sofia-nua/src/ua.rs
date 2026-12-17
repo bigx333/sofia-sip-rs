@@ -261,7 +261,7 @@ impl Nua {
             let user = sofia_url::Url::parse(&config.from_uri)
                 .ok()
                 .and_then(|url| url.user)
-                .unwrap_or_else(|| "nua".to_owned());
+                .unwrap_or_else(|| "nua".into());
             let host = match first_addr.ip() {
                 std::net::IpAddr::V6(ip) => format!("[{ip}]"),
                 std::net::IpAddr::V4(ip) => ip.to_string(),

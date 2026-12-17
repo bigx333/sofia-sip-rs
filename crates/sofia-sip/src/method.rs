@@ -122,6 +122,26 @@ impl SipMethod {
         }
     }
 
+    pub(crate) fn from_token_bytes(token: &[u8]) -> Option<Self> {
+        Some(match token {
+            b"INVITE" => Self::Invite,
+            b"ACK" => Self::Ack,
+            b"CANCEL" => Self::Cancel,
+            b"BYE" => Self::Bye,
+            b"OPTIONS" => Self::Options,
+            b"REGISTER" => Self::Register,
+            b"INFO" => Self::Info,
+            b"PRACK" => Self::Prack,
+            b"UPDATE" => Self::Update,
+            b"MESSAGE" => Self::Message,
+            b"SUBSCRIBE" => Self::Subscribe,
+            b"NOTIFY" => Self::Notify,
+            b"REFER" => Self::Refer,
+            b"PUBLISH" => Self::Publish,
+            _ => Self::Extension(std::str::from_utf8(token).ok()?.to_owned()),
+        })
+    }
+
     /// Parses one method token and returns `(method, bytes_consumed)`.
     ///
     /// Linear whitespace following the token is included in the consumed
@@ -131,9 +151,8 @@ impl SipMethod {
         if len == 0 {
             return Err(SipError::InvalidToken);
         }
-        let token = std::str::from_utf8(&input[..len])
-            .map_err(|_| SipError::InvalidUtf8 { context: "method" })?;
-        let method = Self::from_token(token);
+        let method = Self::from_token_bytes(&input[..len])
+            .ok_or(SipError::InvalidUtf8 { context: "method" })?;
         Ok((method, skip_lws(input, len)))
     }
 

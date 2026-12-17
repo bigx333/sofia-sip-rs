@@ -1,7 +1,7 @@
 //! Core RFC 3261 SIP header value types.
 
 use sofia_bnf::span_word;
-use sofia_msg::{msg_date_d, msg_date_e, msg_delta_d, msg_delta_e, MsgParam};
+use sofia_msg::{msg_date_d, msg_date_e, msg_delta_d, msg_delta_e, InlineWord, MsgParam};
 use sofia_url::Url;
 
 use crate::addr::{parse_name_addr_at, NameAddrOptions};
@@ -21,7 +21,7 @@ fn utf8<'a>(input: &'a [u8], context: &'static str) -> Result<&'a str> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CallId {
     /// Complete call identifier as written, without surrounding whitespace.
-    pub id: Vec<u8>,
+    pub id: InlineWord,
 }
 
 impl CallId {
@@ -44,13 +44,15 @@ impl CallId {
         if pos != input.len() {
             return Err(SipError::TrailingInput);
         }
-        Ok(Self { id: input.to_vec() })
+        Ok(Self {
+            id: InlineWord::from_slice(input),
+        })
     }
 
     /// Encodes the call identifier.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        self.id.clone()
+        self.id.as_slice().to_vec()
     }
 }
 
@@ -67,14 +69,19 @@ impl CSeq {
     /// Parses a complete CSeq header value.
     pub fn parse(input: &[u8]) -> Result<Self> {
         let input = trim_lws(input);
-        let mut digits_end = 0usize;
-        while byte_at(input, digits_end).is_ascii_digit() {
-            digits_end += 1;
+        let mut pos = 0usize;
+        let mut sequence = 0u32;
+        while byte_at(input, pos).is_ascii_digit() {
+            sequence = sequence
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(u32::from(input[pos] - b'0')))
+                .ok_or(SipError::InvalidNumber)?;
+            pos += 1;
         }
-        if digits_end == 0 || !sofia_bnf::is_lws(crate::syntax::byte_at(input, digits_end)) {
+        if pos == 0 || !sofia_bnf::is_lws(crate::syntax::byte_at(input, pos)) {
             return Err(SipError::InvalidNumber);
         }
-        let (sequence, pos) = parse_u32_prefix(input, 0)?;
+        pos = crate::syntax::skip_lws(input, pos);
         if pos >= input.len() {
             return Err(SipError::InvalidNumber);
         }
@@ -344,18 +351,18 @@ impl Timestamp {
 /// Trimmed free-text SIP header value used by `Subject`, `Organization`,
 /// `Server`, and `User-Agent`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct TextValue(pub Vec<u8>);
+pub struct TextValue(pub MsgParam);
 
 impl TextValue {
     /// Parses by trimming surrounding linear whitespace.
     pub fn parse(input: &[u8]) -> Result<Self> {
-        Ok(Self(trim_lws(input).to_vec()))
+        Ok(Self(MsgParam::from_slice(trim_lws(input))))
     }
 
     /// Encodes the trimmed text.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        self.0.clone()
+        self.0.as_slice().to_vec()
     }
 
     /// Returns text as UTF-8 when valid.
@@ -395,13 +402,17 @@ impl Priority {
     }
 }
 
+/// Inline storage for token-list items. Feature and method tokens are
+/// normally much shorter than this inline capacity.
+pub type Token = sofia_msg::InlineToken;
+
 /// Comma-separated token-list headers (`Allow`, `Supported`, `Require`,
 /// `Proxy-Require`, `Unsupported`, `Allow-Events`, `In-Reply-To`, and
 /// `Request-Disposition` share this representation).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TokenList {
     /// Items in wire order.
-    pub items: Vec<Vec<u8>>,
+    pub items: Vec<Token>,
 }
 
 impl TokenList {
@@ -422,7 +433,9 @@ impl TokenList {
     /// Case-sensitive membership test, matching SIP method/feature behavior.
     #[must_use]
     pub fn contains(&self, item: &[u8]) -> bool {
-        self.items.iter().any(|candidate| candidate == item)
+        self.items
+            .iter()
+            .any(|candidate| candidate.as_slice() == item)
     }
 
     /// Case-insensitive membership test for extension tokens that RFCs define
@@ -487,7 +500,7 @@ impl InfoUri {
         let purpose = param_vec(&addr.params, b"purpose");
         Ok((
             Self {
-                url: addr.url,
+                url: *addr.url,
                 params: addr.params,
                 purpose,
             },
@@ -550,7 +563,7 @@ impl AuthInfo {
             if at_end || (byte == b',' && !quoted) {
                 let item = trim_lws(&input[start..pos]);
                 if !item.is_empty() {
-                    items.push(item.to_vec());
+                    items.push(MsgParam::from_slice(item));
                 }
                 start = pos + 1;
             } else if escaped {
@@ -571,7 +584,15 @@ impl AuthInfo {
     /// Encodes the comma-separated list.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        encode_list(&self.items, Clone::clone)
+        let capacity = self.items.iter().map(|item| item.len() + 2).sum();
+        let mut out = Vec::with_capacity(capacity);
+        for (index, item) in self.items.iter().enumerate() {
+            if index != 0 {
+                out.extend_from_slice(b", ");
+            }
+            out.extend_from_slice(item);
+        }
+        out
     }
 }
 

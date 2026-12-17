@@ -24,7 +24,7 @@ fn remove_param(params: &mut Vec<MsgParam>, name: &[u8]) {
 
 fn set_param(params: &mut Vec<MsgParam>, name: &[u8], value: Option<&[u8]>) {
     remove_param(params, name);
-    let mut param = name.to_vec();
+    let mut param = MsgParam::from_slice(name);
     if let Some(value) = value {
         param.push(b'=');
         param.extend_from_slice(value);
@@ -33,13 +33,13 @@ fn set_param(params: &mut Vec<MsgParam>, name: &[u8], value: Option<&[u8]>) {
 }
 
 fn sync_via_shortcuts(via: &mut Via) {
-    via.ttl = msg_params_find(&via.params, b"ttl").map(<[u8]>::to_vec);
-    via.maddr = msg_params_find(&via.params, b"maddr").map(<[u8]>::to_vec);
-    via.received = msg_params_find(&via.params, b"received").map(<[u8]>::to_vec);
-    via.branch = msg_params_find(&via.params, b"branch").map(<[u8]>::to_vec);
-    via.rport = msg_params_find(&via.params, b"rport").map(<[u8]>::to_vec);
-    via.comp = msg_params_find(&via.params, b"comp").map(<[u8]>::to_vec);
-    via.sigcomp_id = msg_params_find(&via.params, b"sigcomp-id").map(<[u8]>::to_vec);
+    via.ttl = msg_params_find(&via.params, b"ttl").map(MsgParam::from_slice);
+    via.maddr = msg_params_find(&via.params, b"maddr").map(MsgParam::from_slice);
+    via.received = msg_params_find(&via.params, b"received").map(MsgParam::from_slice);
+    via.branch = msg_params_find(&via.params, b"branch").map(MsgParam::from_slice);
+    via.rport = msg_params_find(&via.params, b"rport").map(MsgParam::from_slice);
+    via.comp = msg_params_find(&via.params, b"comp").map(MsgParam::from_slice);
+    via.sigcomp_id = msg_params_find(&via.params, b"sigcomp-id").map(MsgParam::from_slice);
 }
 
 fn first_via_mut(message: &mut SipMessage) -> Option<&mut Via> {
@@ -74,20 +74,20 @@ pub fn make_via(
     request_rport: bool,
 ) -> Via {
     let transport = match protocol {
-        TransportProtocol::Udp => b"SIP/2.0/UDP".to_vec(),
-        TransportProtocol::Tcp => b"SIP/2.0/TCP".to_vec(),
-        TransportProtocol::Tls => b"SIP/2.0/TLS".to_vec(),
-        TransportProtocol::Ws => b"SIP/2.0/WS".to_vec(),
-        TransportProtocol::Wss => b"SIP/2.0/WSS".to_vec(),
+        TransportProtocol::Udp => MsgParam::from_slice(b"SIP/2.0/UDP"),
+        TransportProtocol::Tcp => MsgParam::from_slice(b"SIP/2.0/TCP"),
+        TransportProtocol::Tls => MsgParam::from_slice(b"SIP/2.0/TLS"),
+        TransportProtocol::Ws => MsgParam::from_slice(b"SIP/2.0/WS"),
+        TransportProtocol::Wss => MsgParam::from_slice(b"SIP/2.0/WSS"),
     };
-    let mut params = vec![format!("branch={branch}").into_bytes()];
+    let mut params = vec![MsgParam::from_slice(format!("branch={branch}").as_bytes())];
     if request_rport {
-        params.push(b"rport".to_vec());
+        params.push(MsgParam::from_slice(b"rport"));
     }
     let mut via = Via {
         protocol: transport,
-        host: sent_by_host(host).into_bytes(),
-        port: Some(port.to_string().into_bytes()),
+        host: MsgParam::from_slice(sent_by_host(host).as_bytes()),
+        port: Some(MsgParam::from_slice(port.to_string().as_bytes())),
         params,
         comment: None,
         ttl: None,
@@ -314,8 +314,9 @@ fn clone_first_typed_header(
 
 fn set_addr_tag(addr: &mut sofia_sip::Addr, tag: &str) {
     remove_param(&mut addr.params, b"tag");
-    addr.params.push(format!("tag={tag}").into_bytes());
-    addr.tag = Some(tag.as_bytes().to_vec());
+    addr.params
+        .push(MsgParam::from_slice(format!("tag={tag}").as_bytes()));
+    addr.tag = Some(MsgParam::from_slice(tag.as_bytes()));
 }
 
 /// Builds a response containing the mandatory headers copied from a request.
@@ -380,7 +381,7 @@ pub fn build_response(
     if let Some(user_agent) = user_agent {
         response.set_typed_header(
             "Server",
-            SipHeaderValue::Server(sofia_sip::TextValue(user_agent.as_bytes().to_vec())),
+            SipHeaderValue::Server(sofia_sip::TextValue(user_agent.as_bytes().into())),
         );
     }
     response.set_typed_header(
@@ -527,8 +528,8 @@ mod tests {
         let remote = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 4)), 4444);
         assert!(annotate_top_via(&mut message, remote, true));
         let via = message.vias()[0];
-        assert_eq!(via.received, Some(b"198.51.100.4".to_vec()));
-        assert_eq!(via.rport, Some(b"4444".to_vec()));
+        assert_eq!(via.received.as_deref(), Some(&b"198.51.100.4"[..]));
+        assert_eq!(via.rport.as_deref(), Some(&b"4444"[..]));
     }
 
     #[test]
@@ -709,14 +710,17 @@ mod tests {
         let forwarded = prepare_forwarded_request(&request(), via).unwrap();
         assert_eq!(forwarded.max_forwards().unwrap().0, 69);
         assert_eq!(forwarded.vias().len(), 2);
-        assert_eq!(forwarded.vias()[0].branch, Some(b"z9hG4bKlocal".to_vec()));
+        assert_eq!(
+            forwarded.vias()[0].branch.as_deref(),
+            Some(&b"z9hG4bKlocal"[..])
+        );
     }
 
     #[test]
     fn strip_top_via_removes_empty_header() {
         let mut response = build_response(&request(), 200, None, None, None).unwrap();
         let stripped = strip_top_via(&mut response).unwrap();
-        assert_eq!(stripped.branch, Some(b"z9hG4bKabc".to_vec()));
+        assert_eq!(stripped.branch.as_deref(), Some(&b"z9hG4bKabc"[..]));
         assert!(response.vias().is_empty());
     }
 }

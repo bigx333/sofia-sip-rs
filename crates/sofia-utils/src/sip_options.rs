@@ -271,7 +271,7 @@ async fn first_udp_target_is_ipv4(resolver: &SresResolver, url: &Url) -> Option<
 fn routing_url_for_request(target: &Url, proxy: Option<&Url>, message: &SipMessage) -> Url {
     proxy
         .cloned()
-        .or_else(|| message.routes().first().map(|route| route.url.clone()))
+        .or_else(|| message.routes().first().map(|route| (*route.url).clone()))
         .unwrap_or_else(|| target.clone())
 }
 
@@ -356,7 +356,7 @@ pub fn build_request(request: &OptionsRequest) -> Result<SipMessage, SipOptionsE
     // As in upstream, a password in SIPADDRESS/--from is credential input,
     // not material to expose on the wire in the From header.
     from.url.password = None;
-    message.set_typed_header("From", SipHeaderValue::From(from));
+    message.set_typed_header("From", SipHeaderValue::From(Box::new(from)));
 
     message.add_header(SipHeader::new(
         "Accept",

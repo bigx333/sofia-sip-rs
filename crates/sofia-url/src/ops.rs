@@ -160,8 +160,8 @@ pub fn url_cmp(a: &Url, b: &Url) -> Ordering {
     compare_users(a, b)
 }
 
-fn compare_all_component(a: Option<&String>, b: Option<&String>) -> Ordering {
-    compare_nullable_bytes(a.map(String::as_str), b.map(String::as_str))
+fn compare_all_component(a: Option<&str>, b: Option<&str>) -> Ordering {
+    compare_nullable_bytes(a, b)
 }
 
 fn strict_host_cmp(a: Option<&str>, b: Option<&str>) -> Ordering {
@@ -230,10 +230,10 @@ pub fn url_cmp_all(a: &Url, b: &Url) -> Ordering {
             }
         })
         .then_with(|| compare_users(a, b))
-        .then_with(|| compare_all_component(a.path.as_ref(), b.path.as_ref()))
-        .then_with(|| compare_all_component(a.params.as_ref(), b.params.as_ref()))
-        .then_with(|| compare_all_component(a.headers.as_ref(), b.headers.as_ref()))
-        .then_with(|| compare_all_component(a.fragment.as_ref(), b.fragment.as_ref()))
+        .then_with(|| compare_all_component(a.path.as_deref(), b.path.as_deref()))
+        .then_with(|| compare_all_component(a.params.as_deref(), b.params.as_deref()))
+        .then_with(|| compare_all_component(a.headers.as_deref(), b.headers.as_deref()))
+        .then_with(|| compare_all_component(a.fragment.as_deref(), b.fragment.as_deref()))
 }
 
 /// Returns the effective URL port string using upstream `url_port()` rules.
@@ -348,7 +348,7 @@ pub fn url_param_add(url: &mut Url, param: &str) {
             params.push(';');
             params.push_str(param);
         }
-        None => url.params = Some(param.to_owned()),
+        None => url.params = Some(compact_str::CompactString::from(param)),
     }
 }
 
@@ -451,10 +451,10 @@ fn strip_transport2(url: &mut Url, modify: bool) -> bool {
         if modify {
             let end = buf.iter().position(|&byte| byte == 0).unwrap_or(buf.len());
             if buf[..end] != *params.as_bytes() {
-                url.params = Some(
+                url.params = Some(compact_str::CompactString::from(
                     String::from_utf8(buf[..end].to_vec())
                         .expect("parameter stripping only cuts at ASCII semicolon boundaries"),
-                );
+                ));
             }
         }
         return false;
@@ -465,10 +465,10 @@ fn strip_transport2(url: &mut Url, modify: bool) -> bool {
     }
 
     if d != 0 {
-        url.params = Some(
+        url.params = Some(compact_str::CompactString::from(
             String::from_utf8(buf[..d].to_vec())
                 .expect("parameter stripping only cuts at ASCII semicolon boundaries"),
-        );
+        ));
     } else {
         url.params = None;
     }
@@ -493,7 +493,7 @@ pub fn url_strip_transport(url: &mut Url) -> bool {
 }
 
 fn c_prefix(bytes: &[u8]) -> &[u8] {
-    match bytes.iter().position(|&byte| byte == 0) {
+    match memchr::memchr(0, bytes) {
         Some(nul) => &bytes[..nul],
         None => bytes,
     }
@@ -658,8 +658,9 @@ fn update_scheme_from_string(md5: &mut SuMd5, input: &[u8]) -> (UrlScheme, usize
         let scheme_bytes = crate::escape::canonize(&input[..n], "scheme", b"+", &[])
             .unwrap_or_else(|_| input[..n].to_vec());
         let scheme_text = String::from_utf8_lossy(&scheme_bytes);
-        let scheme = UrlScheme::classify(&scheme_text)
-            .unwrap_or_else(|| UrlScheme::Custom(scheme_text.clone().into_owned()));
+        let scheme = UrlScheme::classify(&scheme_text).unwrap_or_else(|| {
+            UrlScheme::Custom(compact_str::CompactString::from(scheme_text.as_ref()))
+        });
         md5.update_i(&scheme_bytes);
         (scheme, n + 1)
     } else {

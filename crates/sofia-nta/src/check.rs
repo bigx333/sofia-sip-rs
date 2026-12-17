@@ -16,9 +16,11 @@ fn token_lists<'a>(message: &'a SipMessage, name: &'a str) -> Vec<&'a [u8]> {
             | SipHeaderValue::Supported(list)
             | SipHeaderValue::Unsupported(list)
             | SipHeaderValue::Allow(list)
-            | SipHeaderValue::AllowEvents(list) => {
-                list.items.iter().map(Vec::as_slice).collect::<Vec<_>>()
-            }
+            | SipHeaderValue::AllowEvents(list) => list
+                .items
+                .iter()
+                .map(|item| item.as_slice())
+                .collect::<Vec<_>>(),
             _ => Vec::new(),
         })
         .collect()
@@ -46,7 +48,7 @@ fn first_header<'a, T>(
 
 fn content_type(message: &SipMessage) -> Option<sofia_msg::ContentType> {
     first_header(message, "Content-Type", |value| match value {
-        SipHeaderValue::ContentType(content_type) => Some(content_type.clone()),
+        SipHeaderValue::ContentType(content_type) => Some((**content_type).clone()),
         _ => None,
     })
 }
@@ -60,7 +62,7 @@ fn content_encoding(message: &SipMessage) -> Option<sofia_msg::ContentEncoding> 
 
 fn content_disposition(message: &SipMessage) -> Option<sofia_msg::ContentDisposition> {
     first_header(message, "Content-Disposition", |value| match value {
-        SipHeaderValue::ContentDisposition(disposition) => Some(disposition.clone()),
+        SipHeaderValue::ContentDisposition(disposition) => Some((**disposition).clone()),
         _ => None,
     })
 }
@@ -74,7 +76,7 @@ fn accept(message: &SipMessage) -> Option<sofia_msg::Accept> {
 
 fn session_expires(message: &SipMessage) -> Option<sofia_sip::SessionExpires> {
     first_header(message, "Session-Expires", |value| match value {
-        SipHeaderValue::SessionExpires(session_expires) => Some(session_expires.clone()),
+        SipHeaderValue::SessionExpires(session_expires) => Some((*session_expires).clone()),
         _ => None,
     })
 }
@@ -116,7 +118,7 @@ pub fn check_required<S: AsRef<[u8]>>(
         SipHeaderValue::Supported(sofia_sip::TokenList {
             items: supported_extensions
                 .iter()
-                .map(|token| token.as_ref().to_vec())
+                .map(|token| sofia_sip::Token::from_slice(token.as_ref()))
                 .collect(),
         }),
     );
@@ -192,8 +194,12 @@ fn accept_entries(acceptable_types: &[&str]) -> sofia_msg::Accept {
         .iter()
         .map(|media_type| {
             let mut parts = media_type.splitn(2, '/');
-            let main_type = parts.next().unwrap_or_default().as_bytes().to_vec();
-            let subtype = parts.next().unwrap_or_default().as_bytes().to_vec();
+            let main_type = sofia_msg::parser_util::MsgParam::from_slice(
+                parts.next().unwrap_or_default().as_bytes(),
+            );
+            let subtype = sofia_msg::parser_util::MsgParam::from_slice(
+                parts.next().unwrap_or_default().as_bytes(),
+            );
             let mut full = main_type.clone();
             full.push(b'/');
             full.extend_from_slice(&subtype);
@@ -240,7 +246,7 @@ pub fn check_session_content(
                 .body
                 .get(..3)
                 .filter(|prefix| prefix.eq_ignore_ascii_case(b"v=0"))
-                .map(|_| b"application/sdp".to_vec())
+                .map(|_| sofia_msg::parser_util::MsgParam::from_slice(b"application/sdp"))
         });
         content_type.is_some_and(|content_type| {
             acceptable_types

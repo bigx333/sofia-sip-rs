@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use compact_str::CompactString;
 use sofia_bnf::span_unreserved;
 
 /// Recognized URL scheme.
@@ -62,7 +63,7 @@ pub enum UrlScheme {
     Wss,
     /// Another syntactically valid scheme. The original spelling and case are
     /// retained.
-    Custom(String),
+    Custom(CompactString),
 }
 
 impl UrlScheme {
@@ -159,7 +160,7 @@ impl UrlScheme {
         }
 
         if !scheme.is_empty() && span_unreserved(scheme) == scheme.len() {
-            Some(Self::Custom(scheme.to_owned()))
+            Some(Self::Custom(CompactString::from(scheme)))
         } else {
             None
         }
@@ -185,7 +186,7 @@ impl UrlScheme {
     #[must_use]
     pub fn is_upstream_invalid(&self) -> bool {
         match self {
-            Self::Custom(text) => span_unreserved(text) != text.len(),
+            Self::Custom(text) => span_unreserved(text.as_str()) != text.len(),
             _ => false,
         }
     }

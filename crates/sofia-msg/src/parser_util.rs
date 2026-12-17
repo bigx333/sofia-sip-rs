@@ -7,12 +7,193 @@
 //! consumed. Embedded NUL bytes are treated as C-string terminators, matching
 //! the observable behavior of the upstream scanners.
 
+use smallvec::SmallVec;
 use sofia_bnf::{is_digit, is_lws, is_token, is_ws, span_lws, span_param, span_quoted, span_token};
 
 use crate::error::{MsgError, Result};
 
+macro_rules! inline_bytes_type {
+    ($name:ident, $capacity:literal) => {
+        /// Byte string using inline storage for normal short wire values.
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(SmallVec<[u8; $capacity]>);
+
+        impl $name {
+            /// Creates an empty value.
+            #[must_use]
+            #[inline]
+            pub fn new() -> Self {
+                Self(SmallVec::new())
+            }
+
+            /// Creates an empty value with room for `capacity` bytes.
+            #[must_use]
+            #[inline]
+            pub fn with_capacity(capacity: usize) -> Self {
+                Self(SmallVec::with_capacity(capacity))
+            }
+
+            /// Copies a byte slice into inline storage when it fits.
+            #[must_use]
+            #[inline]
+            pub fn from_slice(bytes: &[u8]) -> Self {
+                Self(SmallVec::from_slice(bytes))
+            }
+
+            /// Appends one byte.
+            #[inline]
+            pub fn push(&mut self, byte: u8) {
+                self.0.push(byte);
+            }
+
+            /// Appends a byte slice.
+            #[inline]
+            pub fn extend_from_slice(&mut self, bytes: &[u8]) {
+                self.0.extend_from_slice(bytes);
+            }
+
+            /// Inserts one byte at `index`.
+            #[inline]
+            pub fn insert(&mut self, index: usize, byte: u8) {
+                self.0.insert(index, byte);
+            }
+
+            /// Returns the bytes as a slice.
+            #[must_use]
+            #[inline]
+            pub fn as_slice(&self) -> &[u8] {
+                self.0.as_slice()
+            }
+        }
+
+        impl Default for $name {
+            #[inline]
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                std::fmt::Debug::fmt(&self.0, formatter)
+            }
+        }
+
+        impl std::ops::Deref for $name {
+            type Target = [u8];
+
+            #[inline]
+            fn deref(&self) -> &Self::Target {
+                self.0.as_slice()
+            }
+        }
+
+        impl std::ops::DerefMut for $name {
+            #[inline]
+            fn deref_mut(&mut self) -> &mut Self::Target {
+                self.0.as_mut_slice()
+            }
+        }
+
+        impl AsRef<[u8]> for $name {
+            #[inline]
+            fn as_ref(&self) -> &[u8] {
+                self.as_slice()
+            }
+        }
+
+        impl AsMut<[u8]> for $name {
+            #[inline]
+            fn as_mut(&mut self) -> &mut [u8] {
+                self.0.as_mut_slice()
+            }
+        }
+
+        impl std::borrow::Borrow<[u8]> for $name {
+            #[inline]
+            fn borrow(&self) -> &[u8] {
+                self.as_slice()
+            }
+        }
+
+        impl From<&[u8]> for $name {
+            #[inline]
+            fn from(bytes: &[u8]) -> Self {
+                Self::from_slice(bytes)
+            }
+        }
+
+        impl From<Vec<u8>> for $name {
+            #[inline]
+            fn from(bytes: Vec<u8>) -> Self {
+                Self(SmallVec::from_vec(bytes))
+            }
+        }
+
+        impl FromIterator<u8> for $name {
+            #[inline]
+            fn from_iter<T: IntoIterator<Item = u8>>(iter: T) -> Self {
+                Self(iter.into_iter().collect())
+            }
+        }
+
+        impl<const M: usize> PartialEq<[u8; M]> for $name {
+            #[inline]
+            fn eq(&self, other: &[u8; M]) -> bool {
+                self.as_slice() == other
+            }
+        }
+
+        impl<const M: usize> PartialEq<&[u8; M]> for $name {
+            #[inline]
+            fn eq(&self, other: &&[u8; M]) -> bool {
+                self.as_slice() == *other
+            }
+        }
+
+        impl PartialEq<[u8]> for $name {
+            #[inline]
+            fn eq(&self, other: &[u8]) -> bool {
+                self.as_slice() == other
+            }
+        }
+
+        impl PartialEq<&[u8]> for $name {
+            #[inline]
+            fn eq(&self, other: &&[u8]) -> bool {
+                self.as_slice() == *other
+            }
+        }
+
+        impl From<$name> for Vec<u8> {
+            #[inline]
+            fn from(bytes: $name) -> Self {
+                bytes.as_slice().to_vec()
+            }
+        }
+
+        impl PartialEq<Vec<u8>> for $name {
+            #[inline]
+            fn eq(&self, other: &Vec<u8>) -> bool {
+                self.as_slice() == other.as_slice()
+            }
+        }
+
+        impl PartialEq<$name> for Vec<u8> {
+            #[inline]
+            fn eq(&self, other: &$name) -> bool {
+                self.as_slice() == other.as_slice()
+            }
+        }
+    };
+}
+
+inline_bytes_type!(InlineBytes, 23);
+inline_bytes_type!(InlineToken, 8);
+inline_bytes_type!(InlineWord, 36);
+
 /// A canonical parameter or comma-list item represented as wire bytes.
-pub type MsgParam = Vec<u8>;
+pub type MsgParam = InlineBytes;
 
 /// Scanner used by [`msg_any_list_d`] for one list item.
 ///
@@ -21,7 +202,7 @@ pub type MsgParam = Vec<u8>;
 pub type MsgItemScanner = fn(&[u8]) -> Result<(MsgParam, usize)>;
 
 fn c_prefix(bytes: &[u8]) -> &[u8] {
-    match bytes.iter().position(|&byte| byte == 0) {
+    match memchr::memchr(0, bytes) {
         Some(nul) => &bytes[..nul],
         None => bytes,
     }
@@ -164,38 +345,52 @@ pub fn msg_numeric_d(input: &[u8]) -> Result<(u32, usize)> {
 /// backslash escapes exactly as they appeared on the wire. The returned
 /// consumed count includes linear whitespace after the item.
 pub fn msg_attribute_value_scanner(input: &[u8]) -> Result<(MsgParam, usize)> {
-    let input = c_prefix(input);
+    msg_attribute_value_scanner_truncated(c_prefix(input))
+}
+
+fn msg_attribute_value_scanner_truncated(input: &[u8]) -> Result<(MsgParam, usize)> {
     let name_len = span_token(input);
     if name_len == 0 {
         return Err(MsgError::InvalidParams);
     }
 
-    let mut pos = name_len;
-    let mut canonical = input[..name_len].to_vec();
+    let mut pos = skip_lws_after_first(input, name_len);
 
-    pos = skip_lws_after_first(input, pos);
-
-    if byte_at(input, pos) == b'=' {
-        pos += 1;
-        pos = skip_lws(input, pos);
-
-        let value_start = pos;
-        let value_len;
-        if byte_at(input, pos) == b'"' {
-            value_len = span_quoted(&input[pos..]);
-            if value_len == 0 {
-                return Err(MsgError::InvalidParams);
-            }
-        } else {
-            value_len = span_param(&input[pos..]);
-            if value_len == 0 {
-                return Err(MsgError::InvalidParams);
-            }
-        }
-        pos += value_len;
-        canonical.push(b'=');
-        canonical.extend_from_slice(&input[value_start..pos]);
+    if byte_at(input, pos) != b'=' {
+        let canonical = MsgParam::from_slice(&input[..name_len]);
+        pos = skip_lws_after_first(input, pos);
+        return Ok((canonical, pos));
     }
+
+    let equals = pos;
+    pos = skip_lws(input, pos + 1);
+    let value_start = pos;
+    let value_len;
+    if byte_at(input, pos) == b'"' {
+        value_len = span_quoted(&input[pos..]);
+        if value_len == 0 {
+            return Err(MsgError::InvalidParams);
+        }
+    } else {
+        value_len = span_param(&input[pos..]);
+        if value_len == 0 {
+            return Err(MsgError::InvalidParams);
+        }
+    }
+    pos += value_len;
+    let canonical_end = pos;
+
+    // Parameter syntax overwhelmingly uses the already-canonical
+    // `name=value` form. Copy it once instead of copying the name and value
+    // into the small vector in separate steps.
+    let canonical = if equals == name_len && value_start == equals + 1 {
+        MsgParam::from_slice(&input[..canonical_end])
+    } else {
+        let mut canonical = MsgParam::from_slice(&input[..name_len]);
+        canonical.push(b'=');
+        canonical.extend_from_slice(&input[value_start..canonical_end]);
+        canonical
+    };
 
     pos = skip_lws_after_first(input, pos);
     Ok((canonical, pos))
@@ -203,7 +398,10 @@ pub fn msg_attribute_value_scanner(input: &[u8]) -> Result<(MsgParam, usize)> {
 
 /// Parses an attribute-value list without requiring an initial semicolon.
 pub fn msg_avlist_d(input: &[u8]) -> Result<(Vec<MsgParam>, usize)> {
-    let input = c_prefix(input);
+    msg_avlist_d_truncated(c_prefix(input))
+}
+
+fn msg_avlist_d_truncated(input: &[u8]) -> Result<(Vec<MsgParam>, usize)> {
     if input.is_empty() {
         return Err(MsgError::InvalidParams);
     }
@@ -213,7 +411,7 @@ pub fn msg_avlist_d(input: &[u8]) -> Result<(Vec<MsgParam>, usize)> {
 
     loop {
         pos = skip_lws(input, pos);
-        let (param, consumed) = msg_attribute_value_scanner(&input[pos..])?;
+        let (param, consumed) = msg_attribute_value_scanner_truncated(&input[pos..])?;
         pos += consumed;
         params.push(param);
 
@@ -231,9 +429,12 @@ pub fn msg_avlist_d(input: &[u8]) -> Result<(Vec<MsgParam>, usize)> {
 /// If the input does not start with `;`, this returns an empty list. As in
 /// upstream, leading linear whitespace is consumed in that case.
 pub fn msg_params_d(input: &[u8]) -> Result<(Vec<MsgParam>, usize)> {
-    let input = c_prefix(input);
+    msg_params_d_truncated(c_prefix(input))
+}
+
+pub(crate) fn msg_params_d_truncated(input: &[u8]) -> Result<(Vec<MsgParam>, usize)> {
     if byte_at(input, 0) == b';' {
-        let (params, consumed) = msg_avlist_d(&input[1..])?;
+        let (params, consumed) = msg_avlist_d_truncated(&input[1..])?;
         return Ok((params, consumed + 1));
     }
 
@@ -262,7 +463,7 @@ pub fn msg_params_e(params: &[MsgParam]) -> Vec<u8> {
 /// Bracketed IPv6 references retain their brackets in the returned host.
 /// The returned consumed count includes whitespace belonging to the hostport
 /// production. The port is validated to be in the range 0..=65535.
-pub fn msg_hostport_d(input: &[u8]) -> Result<(Vec<u8>, Option<Vec<u8>>, usize)> {
+pub fn msg_hostport_d(input: &[u8]) -> Result<(MsgParam, Option<MsgParam>, usize)> {
     let input = c_prefix(input);
     let mut pos;
     let host_end;
@@ -285,7 +486,7 @@ pub fn msg_hostport_d(input: &[u8]) -> Result<(Vec<u8>, Option<Vec<u8>>, usize)>
         pos = len;
         host_end = len;
     }
-    let host = input[..host_end].to_vec();
+    let host = MsgParam::from_slice(&input[..host_end]);
 
     pos = skip_lws_after_first(input, pos);
     let mut port = None;
@@ -306,7 +507,7 @@ pub fn msg_hostport_d(input: &[u8]) -> Result<(Vec<u8>, Option<Vec<u8>>, usize)>
         if value > 65535 {
             return Err(MsgError::InvalidNumber);
         }
-        port = Some(input[port_start..pos].to_vec());
+        port = Some(MsgParam::from_slice(&input[port_start..pos]));
         pos = skip_lws_after_first(input, pos);
     }
 
@@ -436,21 +637,23 @@ pub fn msg_params_length(params: &[MsgParam]) -> usize {
 
 /// Token scanner for comma lists accepting empty entries.
 pub fn msg_token_scan(input: &[u8]) -> Result<(MsgParam, usize)> {
-    let input = c_prefix(input);
+    msg_token_scan_truncated(c_prefix(input))
+}
+
+fn msg_token_scan_truncated(input: &[u8]) -> Result<(MsgParam, usize)> {
     let len = span_token(input);
     let mut pos = len;
     pos = skip_lws_after_first(input, pos);
-    Ok((input[..len].to_vec(), pos))
+    Ok((MsgParam::from_slice(&input[..len]), pos))
 }
 
-fn msg_comma_scanner(input: &[u8]) -> Result<(MsgParam, usize)> {
-    let input = c_prefix(input);
+fn msg_comma_scanner_truncated(input: &[u8]) -> Result<(MsgParam, usize)> {
     if byte_at(input, 0) == b',' {
-        return Ok((Vec::new(), 0));
+        return Ok((MsgParam::new(), 0));
     }
 
     let mut pos = 0usize;
-    let mut out = Vec::new();
+    let mut out = MsgParam::new();
 
     loop {
         if byte_at(input, pos) == 0 || byte_at(input, pos) == b',' {
@@ -506,13 +709,23 @@ pub fn msg_any_list_d(
 /// Closure-generic form of [`msg_any_list_d`] for idiomatic Rust callers.
 pub fn msg_any_list_d_with<F>(
     input: &[u8],
+    scanner: F,
+    separator: u8,
+) -> Result<(Vec<MsgParam>, usize)>
+where
+    F: FnMut(&[u8]) -> Result<(MsgParam, usize)>,
+{
+    msg_any_list_d_with_truncated(c_prefix(input), scanner, separator)
+}
+
+fn msg_any_list_d_with_truncated<F>(
+    input: &[u8],
     mut scanner: F,
     separator: u8,
 ) -> Result<(Vec<MsgParam>, usize)>
 where
     F: FnMut(&[u8]) -> Result<(MsgParam, usize)>,
 {
-    let input = c_prefix(input);
     let mut pos = skip_lws(input, 0);
     let mut items = Vec::new();
 
@@ -541,12 +754,12 @@ where
 
 /// Parses a comma-separated list using Sofia's compacting default scanner.
 pub fn msg_commalist_d(input: &[u8]) -> Result<(Vec<MsgParam>, usize)> {
-    msg_any_list_d(input, msg_comma_scanner, b',')
+    msg_any_list_d_with_truncated(c_prefix(input), msg_comma_scanner_truncated, b',')
 }
 
 /// Parses a comma-separated token list using [`msg_token_scan`].
 pub fn msg_commalist_tokens_d(input: &[u8]) -> Result<(Vec<MsgParam>, usize)> {
-    msg_any_list_d(input, msg_token_scan, b',')
+    msg_any_list_d_with_truncated(c_prefix(input), msg_token_scan_truncated, b',')
 }
 
 /// Parses a nested comment and returns its contents without the outermost

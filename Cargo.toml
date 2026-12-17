@@ -56,6 +56,9 @@ thiserror = "2"
 
 # Buffers, parsing, and collections
 bytes = "1"
+memchr = "2"
+compact_str = "0.9"
+smallvec = "1"
 bitflags = "2"
 hex = "0.4"
 

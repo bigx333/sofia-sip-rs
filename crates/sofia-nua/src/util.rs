@@ -1,7 +1,7 @@
 //! Message construction helpers shared by the user-agent modules.
 
 use bytes::Bytes;
-use sofia_msg::{ContentLength, ContentType};
+use sofia_msg::{ContentLength, ContentType, MsgParam};
 use sofia_nta::IncomingHandle;
 use sofia_sip::{
     canonical_header_name, Addr, CSeq, Contact, Event, Expires, MinSE, SessionExpires, SipHeader,
@@ -30,7 +30,7 @@ pub(crate) fn contact_from_uri(uri: &str) -> Result<Contact> {
     let url = Url::parse(uri)?;
     Ok(Contact {
         display: None,
-        url,
+        url: Box::new(url),
         params: Vec::new(),
         comment: None,
         q: None,
@@ -41,7 +41,10 @@ pub(crate) fn contact_from_uri(uri: &str) -> Result<Contact> {
 /// Converts owned strings to a SIP token-list value.
 pub(crate) fn token_list(items: &[String]) -> TokenList {
     TokenList {
-        items: items.iter().map(|item| item.as_bytes().to_vec()).collect(),
+        items: items
+            .iter()
+            .map(|item| sofia_sip::Token::from_slice(item.as_bytes()))
+            .collect(),
     }
 }
 
@@ -92,8 +95,10 @@ pub(crate) fn apply_session_timer_headers(
         "Session-Expires",
         SipHeaderValue::SessionExpires(SessionExpires {
             delta,
-            params: vec![format!("refresher={token}").into_bytes()],
-            refresher: Some(token.as_bytes().to_vec()),
+            params: vec![MsgParam::from_slice(
+                format!("refresher={token}").as_bytes(),
+            )],
+            refresher: Some(token.as_bytes().into()),
         }),
     );
     message.set_typed_header(
@@ -128,8 +133,10 @@ pub(crate) fn apply_session_timer_response(
         "Session-Expires",
         SipHeaderValue::SessionExpires(SessionExpires {
             delta: interval,
-            params: vec![format!("refresher={}", String::from_utf8_lossy(token)).into_bytes()],
-            refresher: Some(token.to_vec()),
+            params: vec![MsgParam::from_slice(
+                format!("refresher={}", String::from_utf8_lossy(token)).as_bytes(),
+            )],
+            refresher: Some(token.into()),
         }),
     );
     let stored = crate::session::SessionRefresher::from_wire(wire_uac, false, call_uas);
@@ -160,7 +167,10 @@ pub(crate) fn set_payload(
     let parsed = ContentType::parse(content_type.as_bytes()).map_err(|error| {
         NuaError::InvalidOperation(format!("invalid content type {content_type:?}: {error}"))
     })?;
-    message.set_typed_header("Content-Type", SipHeaderValue::ContentType(parsed));
+    message.set_typed_header(
+        "Content-Type",
+        SipHeaderValue::ContentType(Box::new(parsed)),
+    );
     let body = body.into();
     message.set_typed_header(
         "Content-Length",
@@ -317,7 +327,7 @@ pub(crate) fn to_addr(uri: &str) -> Result<Addr> {
     let url = Url::parse(uri)?;
     Ok(Addr {
         display: None,
-        url,
+        url: Box::new(url),
         params: Vec::new(),
         tag: None,
     })

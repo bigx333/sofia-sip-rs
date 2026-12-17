@@ -9,7 +9,7 @@ pub(crate) const UNWISE: &[u8] = b"{}|\\^[]`";
 pub(crate) const EXCLUDED: &[u8] = b";/?:@&=+$,<>#%\"{}|\\^[]`";
 
 fn c_prefix(bytes: &[u8]) -> &[u8] {
-    match bytes.iter().position(|&byte| byte == 0) {
+    match memchr::memchr(0, bytes) {
         Some(nul) => &bytes[..nul],
         None => bytes,
     }
@@ -50,12 +50,6 @@ static URIC_MASK: [bool; 256] = build_uric_mask();
 fn add_bytes(mask: &mut [bool; 256], bytes: &[u8]) {
     for &byte in bytes {
         mask[usize::from(byte)] = true;
-    }
-}
-
-fn remove_bytes(mask: &mut [bool; 256], bytes: &[u8]) {
-    for &byte in bytes {
-        mask[usize::from(byte)] = false;
     }
 }
 
@@ -199,6 +193,7 @@ pub(crate) fn canonize_with_mask(
     input: &[u8],
     component: &'static str,
     mask: &[bool; 256],
+    allowed: &[u8],
     syn33: &[u8],
     validate_unescaped: bool,
 ) -> Result<Vec<u8>, UrlError> {
@@ -219,7 +214,11 @@ pub(crate) fn canonize_with_mask(
             let start = index;
             while index < input.len() && input[index] != b'%' {
                 let byte = input[index];
-                if validate_unescaped && !syn33_contains(syn33, byte) && mask[usize::from(byte)] {
+                if validate_unescaped
+                    && !syn33_contains(syn33, byte)
+                    && mask[usize::from(byte)]
+                    && !allowed.contains(&byte)
+                {
                     return Err(UrlError::InvalidCharacter { component });
                 }
                 index += 1;
@@ -235,7 +234,7 @@ pub(crate) fn canonize_with_mask(
         let low = unhex(input[index + 2]).ok_or(UrlError::InvalidPercentEscape { component })?;
         let decoded = (high << 4) | low;
 
-        if !mask[usize::from(decoded)] {
+        if !mask[usize::from(decoded)] || allowed.contains(&decoded) {
             output.push(decoded);
         } else {
             output.push(b'%');
@@ -257,9 +256,7 @@ pub(crate) fn canonize(
     allowed: &[u8],
     syn33: &[u8],
 ) -> Result<Vec<u8>, UrlError> {
-    let mut mask = *reserved_mask();
-    remove_bytes(&mut mask, allowed);
-    canonize_with_mask(input, component, &mask, syn33, true)
+    canonize_with_mask(input, component, reserved_mask(), allowed, syn33, true)
 }
 
 /// Canonizes with an explicit mask using upstream validation semantics.
@@ -268,7 +265,7 @@ pub(crate) fn canonize2(
     component: &'static str,
     mask: &[bool; 256],
 ) -> Result<Vec<u8>, UrlError> {
-    canonize_with_mask(input, component, mask, &[], true)
+    canonize_with_mask(input, component, mask, &[], &[], true)
 }
 
 /// Canonizes like upstream `url_canonize3()`: malformed escapes still fail,
@@ -278,7 +275,7 @@ pub(crate) fn canonize3(
     component: &'static str,
     mask: &[bool; 256],
 ) -> Result<Vec<u8>, UrlError> {
-    canonize_with_mask(input, component, mask, &[], false)
+    canonize_with_mask(input, component, mask, &[], &[], false)
 }
 
 pub(crate) fn bytes_to_string(bytes: Vec<u8>, component: &'static str) -> Result<String, UrlError> {

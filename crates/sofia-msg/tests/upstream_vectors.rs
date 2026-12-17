@@ -20,8 +20,8 @@ use sofia_msg::{
     ContentLanguage, ContentType, MessageParser, Multipart, ProtocolMode, RawMessage, StartLine,
 };
 
-fn bytes(text: &str) -> Vec<u8> {
-    text.as_bytes().to_vec()
+fn bytes(text: &str) -> sofia_msg::MsgParam {
+    sofia_msg::MsgParam::from_slice(text.as_bytes())
 }
 
 #[test]
@@ -39,11 +39,7 @@ fn upstream_parameter_vector() {
     assert_eq!(consumed, input.len());
     assert_eq!(
         params,
-        vec![
-            b"uffe".to_vec(),
-            b"duffe=\"entten\"".to_vec(),
-            b"doo=[::1]".to_vec()
-        ]
+        vec![bytes("uffe"), bytes("duffe=\"entten\""), bytes("doo=[::1]")]
     );
     assert_eq!(msg_params_e(&params), b";uffe;duffe=\"entten\";doo=[::1]");
 
@@ -57,7 +53,7 @@ fn upstream_parameter_vector() {
     assert_eq!(msg_params_find(&params, b"doo"), Some(&b"[::1]"[..]));
 
     assert!(msg_params_remove(&mut params, b"uffe").unwrap());
-    assert_eq!(params[0], b"duffe=\"entten\"");
+    assert_eq!(params[0].as_slice(), b"duffe=\"entten\"");
     assert!(msg_params_remove(&mut params, b"doo").unwrap());
     assert_eq!(params.len(), 1);
     assert!(!msg_params_remove(&mut params, b"doo").unwrap());
@@ -86,7 +82,7 @@ fn upstream_parameter_list_boundaries_and_long_lists() {
         assert_eq!(consumed, input.len());
         assert_eq!(params.len(), count + 1);
         for (index, param) in params.iter().enumerate() {
-            assert_eq!(param, index.to_string().as_bytes());
+            assert_eq!(param.as_slice(), index.to_string().as_bytes());
         }
     }
 
@@ -183,11 +179,11 @@ fn upstream_parameter_mutation_semantics() {
 
     // Unlike replace/remove, upstream msg_params_add() does not validate
     // the non-null parameter contents.
-    msg_params_add(&mut params, Vec::new()).unwrap();
+    msg_params_add(&mut params, sofia_msg::MsgParam::new()).unwrap();
     msg_params_add(&mut params, bytes("=malformed")).unwrap();
-    assert!(params.contains(&Vec::new()));
+    assert!(params.contains(&sofia_msg::MsgParam::new()));
     assert!(params.contains(&bytes("=malformed")));
-    assert!(msg_params_replace(&mut params, Vec::new()).is_err());
+    assert!(msg_params_replace(&mut params, sofia_msg::MsgParam::new()).is_err());
     assert!(msg_params_replace(&mut params, bytes("=malformed")).is_err());
 }
 
@@ -233,7 +229,7 @@ fn upstream_date_vectors_and_formatting() {
 #[test]
 fn upstream_accept_and_mime_header_vectors() {
     let accept = Accept::parse(b"text / plain;q=0.9").unwrap();
-    assert_eq!(accept.entries[0].media_type, b"text/plain");
+    assert_eq!(accept.entries[0].media_type.as_slice(), b"text/plain");
     assert_eq!(accept.entries[0].q.as_deref(), Some(&b"0.9"[..]));
 
     let accept = Accept::parse(b"text/html;level=4;q=1").unwrap();
@@ -244,16 +240,16 @@ fn upstream_accept_and_mime_header_vectors() {
 
     let charset = AcceptCharset::parse(b"*;q=0.1, iso-latin-1, utf-8;q=0.9").unwrap();
     assert_eq!(charset.entries.len(), 3);
-    assert_eq!(charset.entries[0].token, b"*");
+    assert_eq!(charset.entries[0].token.as_slice(), b"*");
     assert_eq!(charset.entries[0].q.as_deref(), Some(&b"0.1"[..]));
 
     let encoding = AcceptEncoding::parse(b", identity ,").unwrap();
     assert_eq!(encoding.entries.len(), 1);
-    assert_eq!(encoding.entries[0].token, b"identity");
+    assert_eq!(encoding.entries[0].token.as_slice(), b"identity");
 
     let language = AcceptLanguage::parse(b"en;q=0.5, es;q=0.2, fr;q=0.9, fi, x-pig-latin").unwrap();
     assert_eq!(language.entries.len(), 5);
-    assert_eq!(language.entries[4].token, b"x-pig-latin");
+    assert_eq!(language.entries[4].token.as_slice(), b"x-pig-latin");
 
     let content_language = ContentLanguage::parse(b"se-FI, fi-FI, sv-FI").unwrap();
     assert_eq!(
@@ -263,7 +259,7 @@ fn upstream_accept_and_mime_header_vectors() {
     assert_eq!(content_language.encode(), b"se-FI, fi-FI, sv-FI");
 
     let disposition = ContentDisposition::parse(b"render; required").unwrap();
-    assert_eq!(disposition.disposition_type, b"render");
+    assert_eq!(disposition.disposition_type.as_slice(), b"render");
     assert_eq!(disposition.params, vec![bytes("required")]);
     assert!(!disposition.required);
 
@@ -275,7 +271,7 @@ fn upstream_accept_and_mime_header_vectors() {
 
     let content_type =
         ContentType::parse(b"multipart/alternative ; boundary=\"LaGqGt4BI6Ho\"").unwrap();
-    assert_eq!(content_type.media_type, b"multipart/alternative");
+    assert_eq!(content_type.media_type.as_slice(), b"multipart/alternative");
     assert_eq!(
         content_type.boundary().as_deref(),
         Some(&b"LaGqGt4BI6Ho"[..])
@@ -575,19 +571,22 @@ fn multipart_close_delimiter_may_end_at_body_eof() {
 fn params_cmp_uses_upstream_name_then_value_ordering() {
     use std::cmp::Ordering;
     assert_eq!(
-        msg_params_cmp(&[b"foo=bar".to_vec()], &[b"FOO=bar".to_vec()]),
+        msg_params_cmp(&[b"foo=bar".to_vec().into()], &[b"FOO=bar".to_vec().into()]),
         Ordering::Equal
     );
     assert_eq!(
-        msg_params_cmp(&[b"foo=bar".to_vec()], &[b"foo=Bar".to_vec()]),
+        msg_params_cmp(&[b"foo=bar".to_vec().into()], &[b"foo=Bar".to_vec().into()]),
         Ordering::Greater
     );
     assert_eq!(
-        msg_params_cmp(&[b"foo".to_vec()], &[b"foo=".to_vec()]),
+        msg_params_cmp(&[b"foo".to_vec().into()], &[b"foo=".to_vec().into()]),
         Ordering::Less
     );
     assert_eq!(
-        msg_params_cmp(&[b"a".to_vec()], &[b"a".to_vec(), b"b".to_vec()]),
+        msg_params_cmp(
+            &[b"a".to_vec().into()],
+            &[b"a".to_vec().into(), b"b".to_vec().into()]
+        ),
         Ordering::Less
     );
 }
@@ -803,9 +802,9 @@ fn constructed_multipart_round_trips_binary_parts() {
     let boundary = b"fixed-boundary";
     let headers = |value: &[u8]| {
         vec![sofia_msg::RawHeader {
-            name: b"Content-Type".to_vec(),
-            value: value.to_vec(),
-            wire_name: b"Content-Type".to_vec(),
+            name: b"Content-Type".to_vec().into(),
+            value: value.to_vec().into(),
+            wire_name: b"Content-Type".to_vec().into(),
         }]
     };
     let mp = sofia_msg::Multipart {

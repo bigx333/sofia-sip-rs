@@ -11,6 +11,7 @@ use sofia_http::{
     http_status_phrase, Allow, Connection, ContentLength, ContentType, Date, Host, HttpHeader,
     HttpMessage, HttpMethod, HttpVersion, Location, Server,
 };
+use sofia_msg::parser_util::MsgParam;
 use sofia_msg::BodyFraming;
 use sofia_su::SuTime;
 use sofia_url::Url;
@@ -792,9 +793,9 @@ fn error_response(status: u16, detail: &str) -> NthResponse {
     response
         .message
         .push_header(HttpHeader::ContentType(ContentType {
-            media_type: b"text/html".to_vec(),
-            main_type: b"text".to_vec(),
-            subtype: b"html".to_vec(),
+            media_type: MsgParam::from_slice(b"text/html"),
+            main_type: MsgParam::from_slice(b"text"),
+            subtype: MsgParam::from_slice(b"html"),
             params: Vec::new(),
         }));
     response
