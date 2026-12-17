@@ -74,7 +74,7 @@ pub(crate) fn map_bnf_input<R: Default>(input: impl BnfInput, f: impl FnOnce(&[u
 /// length, but treating an embedded NUL as the end preserves the observable
 /// upstream behavior for C-string input.
 pub(crate) fn c_prefix(bytes: &[u8]) -> &[u8] {
-    match bytes.iter().position(|&b| b == 0) {
+    match memchr::memchr(0, bytes) {
         Some(nul) => &bytes[..nul],
         None => bytes,
     }

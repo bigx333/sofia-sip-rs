@@ -8,7 +8,7 @@
 //! required for that case, then delegates typed start-line, header, chunk,
 //! and body validation to `sofia-http`/`sofia-msg`.
 
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use sofia_http::{HttpHeader, HttpMessage};
 use sofia_msg::{BodyFraming, MsgError, RawHeader, RawMessage, StartLine};
 
@@ -180,10 +180,12 @@ fn scan_header_lines(
             };
             let continuation = trim_lws(line);
             if !continuation.is_empty() {
-                if !last.value.is_empty() {
-                    last.value.push(b' ');
+                let mut value = last.value.to_vec();
+                if !value.is_empty() {
+                    value.push(b' ');
                 }
-                last.value.extend_from_slice(continuation);
+                value.extend_from_slice(continuation);
+                last.value = Bytes::from(value).into();
             }
         } else {
             let Some(colon) = line.iter().position(|byte| *byte == b':') else {
@@ -260,7 +262,7 @@ fn header_values<'a>(
     headers
         .iter()
         .filter(move |header| header.name.eq_ignore_ascii_case(name))
-        .map(|header| header.value.as_slice())
+        .map(|header| header.value.as_ref())
 }
 
 fn transfer_encoding_items(headers: &[RawHeader]) -> Vec<Vec<u8>> {
@@ -534,9 +536,9 @@ fn parse_head_response(head: &HeadScan) -> Result<HttpMessage> {
         .ok_or_else(|| NthError::InvalidResponse("malformed status code".to_owned()))?;
     let raw = RawMessage {
         start_line: StartLine::Status {
-            version: version.to_vec(),
+            version: Bytes::copy_from_slice(version).into(),
             status,
-            reason: reason.to_vec(),
+            reason: Bytes::copy_from_slice(reason).into(),
         },
         headers: head.headers.clone(),
         body: Default::default(),

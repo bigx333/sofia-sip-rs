@@ -966,7 +966,7 @@ fn resolve_redirect(base: &Url, location: &Url) -> Result<Url> {
     redirected.host = base.host.clone();
     redirected.port = base.port.clone();
     redirected.root = true;
-    redirected.path = Some(merged.trim_start_matches('/').to_owned());
+    redirected.path = Some(merged.trim_start_matches('/').into());
     // RFC 3986 reference resolution inherits the base query only when the
     // reference does not replace the path.
     redirected.headers = if reference_path.is_empty() {

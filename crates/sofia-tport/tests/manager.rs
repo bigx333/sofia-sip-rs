@@ -66,7 +66,7 @@ async fn manager_multi_transport_lifecycle() {
         assert_eq!(incoming.transport_id, handle.id());
         assert_eq!(incoming.protocol, handle.protocol());
         assert_eq!(
-            incoming.message.header(b"call-id").unwrap().value,
+            incoming.message.header(b"call-id").unwrap().value.as_ref(),
             call_id.as_bytes()
         );
     }
@@ -188,7 +188,7 @@ async fn manager_wss_transport_with_shared_tls_config() {
     assert_eq!(incoming.protocol, TransportProtocol::Wss);
     assert_eq!(incoming.transport_id, wss.id());
     assert_eq!(
-        incoming.message.header(b"call-id").unwrap().value,
+        incoming.message.header(b"call-id").unwrap().value.as_ref(),
         b"mgr-wss"
     );
 

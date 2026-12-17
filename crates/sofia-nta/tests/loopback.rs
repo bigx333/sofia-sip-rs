@@ -61,13 +61,16 @@ fn request(method: SipMethod, uri: String, call_id: &str, cseq: u32) -> SipMessa
     let mut message = SipMessage::request_str(method.clone(), &uri).unwrap();
     message.set_typed_header(
         "From",
-        SipHeaderValue::From(addr("<sip:alice@example.com>")),
+        SipHeaderValue::From(Box::new(addr("<sip:alice@example.com>"))),
     );
-    message.set_typed_header("To", SipHeaderValue::To(addr(&format!("<{uri}>"))));
+    message.set_typed_header(
+        "To",
+        SipHeaderValue::To(Box::new(addr(&format!("<{uri}>")))),
+    );
     message.set_typed_header(
         "Call-ID",
         SipHeaderValue::CallId(CallId {
-            id: call_id.as_bytes().to_vec(),
+            id: call_id.as_bytes().into(),
         }),
     );
     message.set_typed_header(
@@ -156,7 +159,7 @@ async fn udp_invite_486_generates_automatic_ack() {
     let via = received_request.vias()[0];
     assert_eq!(
         via.rport,
-        Some(client_addr.port().to_string().into_bytes()),
+        Some(client_addr.port().to_string().into_bytes().into()),
         "server must fill RFC 3581 rport"
     );
 
@@ -808,8 +811,8 @@ fn add_to_tag(message: &mut SipMessage, tag: &str) {
     else {
         panic!("missing To header");
     };
-    to.params.push(format!("tag={tag}").into_bytes());
-    to.tag = Some(tag.as_bytes().to_vec());
+    to.params.push(format!("tag={tag}").into_bytes().into());
+    to.tag = Some(tag.as_bytes().to_vec().into());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -968,7 +971,7 @@ async fn nta_check_helpers_generate_expected_error_responses_over_udp() {
     required.set_typed_header(
         "Require",
         SipHeaderValue::Require(sofia_sip::TokenList {
-            items: vec![b"unknown-extension".to_vec()],
+            items: vec![b"unknown-extension".to_vec().into()],
         }),
     );
     assert_eq!(
@@ -991,7 +994,9 @@ async fn nta_check_helpers_generate_expected_error_responses_over_udp() {
     let mut unsupported_media = request(SipMethod::Invite, uri.clone(), "check-media", 3);
     unsupported_media.set_typed_header(
         "Content-Type",
-        SipHeaderValue::ContentType(sofia_msg::ContentType::parse(b"text/plain").unwrap()),
+        SipHeaderValue::ContentType(Box::new(
+            sofia_msg::ContentType::parse(b"text/plain").unwrap(),
+        )),
     );
     unsupported_media.body = Bytes::from_static(b"not sdp");
     unsupported_media.set_typed_header(
@@ -1040,7 +1045,7 @@ async fn nta_check_helpers_generate_expected_error_responses_over_udp() {
     missing_support.set_typed_header(
         "Supported",
         SipHeaderValue::Supported(sofia_sip::TokenList {
-            items: vec![b"outbound".to_vec()],
+            items: vec![b"outbound".to_vec().into()],
         }),
     );
     assert_eq!(
@@ -1073,11 +1078,13 @@ async fn stateless_agent_still_processes_existing_dialog_statefully() {
     let mut bye = request(SipMethod::Bye, uri, "stateless-dialog", 3);
     bye.set_typed_header(
         "From",
-        SipHeaderValue::From(addr("<sip:alice@example.com>;tag=remote")),
+        SipHeaderValue::From(Box::new(addr("<sip:alice@example.com>;tag=remote"))),
     );
     bye.set_typed_header(
         "To",
-        SipHeaderValue::To(addr(&format!("<sip:bob@{server_addr}>;tag=local"))),
+        SipHeaderValue::To(Box::new(addr(&format!(
+            "<sip:bob@{server_addr}>;tag=local"
+        )))),
     );
     let outgoing = client.send_request(bye).await.unwrap();
 
@@ -1345,7 +1352,7 @@ async fn reliable_provisional_response_is_acked_by_prack() {
     invite.set_typed_header(
         "Supported",
         SipHeaderValue::Supported(sofia_sip::TokenList {
-            items: vec![b"100rel".to_vec()],
+            items: vec![b"100rel".to_vec().into()],
         }),
     );
     let outgoing = client.send_request(invite).await.unwrap();
@@ -1418,11 +1425,11 @@ async fn send_ack_reuses_registered_dialog_route_set() {
     let mut invite = request(SipMethod::Invite, target, "ack-route", 7);
     invite.set_typed_header(
         "From",
-        SipHeaderValue::From(addr("<sip:alice@example.com>;tag=local")),
+        SipHeaderValue::From(Box::new(addr("<sip:alice@example.com>;tag=local"))),
     );
     invite.set_typed_header(
         "To",
-        SipHeaderValue::To(addr("<sip:bob@example.com>;tag=remote")),
+        SipHeaderValue::To(Box::new(addr("<sip:bob@example.com>;tag=remote"))),
     );
     invite.set_typed_header(
         "Via",
@@ -1465,11 +1472,11 @@ async fn send_ack_uses_refreshed_contact_for_registered_dialog() {
     let mut invite = request(SipMethod::Invite, old_target, "ack-target-refresh", 9);
     invite.set_typed_header(
         "From",
-        SipHeaderValue::From(addr("<sip:alice@example.com>;tag=local")),
+        SipHeaderValue::From(Box::new(addr("<sip:alice@example.com>;tag=local"))),
     );
     invite.set_typed_header(
         "To",
-        SipHeaderValue::To(addr("<sip:bob@example.com>;tag=remote")),
+        SipHeaderValue::To(Box::new(addr("<sip:bob@example.com>;tag=remote"))),
     );
     invite.set_typed_header(
         "Via",
@@ -1516,7 +1523,7 @@ async fn retransmitted_initial_2xx_does_not_roll_back_target_refresh() {
     );
     initial_invite.set_typed_header(
         "From",
-        SipHeaderValue::From(addr("<sip:alice@example.com>;tag=local")),
+        SipHeaderValue::From(Box::new(addr("<sip:alice@example.com>;tag=local"))),
     );
     initial_invite.set_typed_header(
         "Via",
@@ -1543,11 +1550,11 @@ async fn retransmitted_initial_2xx_does_not_roll_back_target_refresh() {
     );
     reinvite.set_typed_header(
         "From",
-        SipHeaderValue::From(addr("<sip:alice@example.com>;tag=local")),
+        SipHeaderValue::From(Box::new(addr("<sip:alice@example.com>;tag=local"))),
     );
     reinvite.set_typed_header(
         "To",
-        SipHeaderValue::To(addr("<sip:bob@example.com>;tag=remote")),
+        SipHeaderValue::To(Box::new(addr("<sip:bob@example.com>;tag=remote"))),
     );
     reinvite.set_typed_header(
         "Via",
@@ -1703,7 +1710,9 @@ async fn precious_reliable_provisional_delays_2xx_until_prack() {
     .unwrap();
     reliable_response.set_typed_header(
         "Content-Type",
-        SipHeaderValue::ContentType(sofia_msg::ContentType::parse(b"application/sdp").unwrap()),
+        SipHeaderValue::ContentType(Box::new(
+            sofia_msg::ContentType::parse(b"application/sdp").unwrap(),
+        )),
     );
     reliable_response.body = Bytes::from_static(b"v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\n");
     reliable_response.set_typed_header(
@@ -1953,7 +1962,7 @@ fn invite_with_100rel(uri: String, call_id: &str) -> SipMessage {
     invite.set_typed_header(
         "Supported",
         SipHeaderValue::Supported(sofia_sip::TokenList {
-            items: vec![b"100rel".to_vec()],
+            items: vec![b"100rel".to_vec().into()],
         }),
     );
     invite
@@ -2020,7 +2029,7 @@ async fn require_100rel_promotes_ordinary_provisional_to_reliable() {
     invite.set_typed_header(
         "Require",
         SipHeaderValue::Require(sofia_sip::TokenList {
-            items: vec![b"100rel".to_vec()],
+            items: vec![b"100rel".to_vec().into()],
         }),
     );
     let outgoing = client.send_request(invite).await.unwrap();
@@ -2102,7 +2111,9 @@ async fn cancel_discards_prack_delayed_2xx_and_completes_with_487() {
     .unwrap();
     reliable_response.set_typed_header(
         "Content-Type",
-        SipHeaderValue::ContentType(sofia_msg::ContentType::parse(b"application/sdp").unwrap()),
+        SipHeaderValue::ContentType(Box::new(
+            sofia_msg::ContentType::parse(b"application/sdp").unwrap(),
+        )),
     );
     reliable_response.body = Bytes::from_static(b"v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\n");
     reliable_response.set_typed_header(
@@ -2863,7 +2874,7 @@ async fn rfc2543_legacy_ack_matches_invite_after_to_tag() {
         .unwrap();
     let response = SipMessage::parse(&buffer[..len]).unwrap();
     assert_eq!(status(&response), 486);
-    let to_tag = String::from_utf8(response.to().unwrap().tag.clone().unwrap()).unwrap();
+    let to_tag = String::from_utf8(response.to().unwrap().tag.clone().unwrap().to_vec()).unwrap();
     let ack_text = format!(
         "ACK {request_uri} SIP/2.0\r\n\
          Via: SIP/2.0/UDP {client_addr};branch=legacy-invite\r\n\

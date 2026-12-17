@@ -4,6 +4,8 @@
 //! the input buffer in place; this implementation tracks byte spans instead
 //! and canonizes each component into owned strings.
 
+use compact_str::CompactString;
+
 use crate::error::UrlError;
 use crate::escape::{bytes_to_string, canonize, canonize2, canonize3, reserved_mask, uric_mask};
 use crate::scheme::UrlScheme;
@@ -18,10 +20,21 @@ const PARAM_DECODE_UNRESERVED: &[u8] = b"/:&+$";
 const PATH_SYNTAX_CHARS: &[u8] = b"/;=@,";
 const PARAM_SYNTAX_CHARS: &[u8] = b";=@,";
 
-fn c_prefix(bytes: &[u8]) -> &[u8] {
-    match bytes.iter().position(|&byte| byte == 0) {
-        Some(nul) => &bytes[..nul],
-        None => bytes,
+fn c_prefix_and_percent(bytes: &[u8]) -> (&[u8], bool) {
+    // In the common case one vectorized scan establishes that the URL has
+    // neither a NUL terminator nor a percent escape. Component canonization
+    // can then skip a separate percent scan for every user/host/parameter
+    // component.
+    match memchr::memchr2(0, b'%', bytes) {
+        None => (bytes, false),
+        Some(pos) if bytes[pos] == 0 => {
+            let prefix = &bytes[..pos];
+            (prefix, prefix.contains(&b'%'))
+        }
+        Some(pos) => match memchr::memchr(0, &bytes[pos + 1..]) {
+            Some(nul) => (&bytes[..pos + 1 + nul], true),
+            None => (bytes, true),
+        },
     }
 }
 
@@ -29,25 +42,78 @@ fn byte_at(bytes: &[u8], index: usize) -> u8 {
     bytes.get(index).copied().unwrap_or(0)
 }
 
-fn cspn(bytes: &[u8], start: usize, delimiters: &[u8]) -> usize {
+const fn delimiter_mask_const<const N: usize>(delimiters: [u8; N]) -> u128 {
+    let mut mask = 0u128;
+    let mut index = 0;
+    while index < N {
+        mask |= 1u128 << delimiters[index];
+        index += 1;
+    }
+    mask
+}
+
+const SCHEME_MASK: u128 = delimiter_mask_const(*b":/?#");
+const SIP_AUTHORITY_MASK: u128 = delimiter_mask_const(*b"@/;?#");
+const AT_MASK: u128 = delimiter_mask_const(*b"@");
+const SIP_HOST_MASK: u128 = delimiter_mask_const(*b"/;?#");
+const WV_AUTHORITY_MASK: u128 = delimiter_mask_const(*b"@;?#");
+const WV_HOST_MASK: u128 = delimiter_mask_const(*b";?#");
+const ROOT_AUTHORITY_MASK: u128 = delimiter_mask_const(*b"/?#@[]");
+const AUTHORITY_MASK: u128 = delimiter_mask_const(*b"@;/?#");
+const AUTHORITY_END_MASK: u128 = delimiter_mask_const(*b";/?#");
+const FRAGMENT_MASK: u128 = delimiter_mask_const(*b"#");
+const CLOSE_BRACKET_MASK: u128 = delimiter_mask_const(*b"]");
+const COLON_MASK: u128 = delimiter_mask_const(*b":");
+const QUERY_FRAGMENT_MASK: u128 = delimiter_mask_const(*b"?#");
+
+fn cspn(bytes: &[u8], start: usize, mask: u128) -> usize {
     if start >= bytes.len() {
         return 0;
     }
-    bytes[start..]
-        .iter()
-        .position(|byte| delimiters.contains(byte))
-        .unwrap_or(bytes.len() - start)
+    let slice = &bytes[start..];
+    let len = slice.len();
+    let relative = match mask {
+        SIP_AUTHORITY_MASK => {
+            let first = memchr::memchr3(b'@', b'/', b';', slice);
+            let second = memchr::memchr2(b'?', b'#', slice);
+            match (first, second) {
+                (Some(first), Some(second)) => Some(first.min(second)),
+                (Some(first), None) => Some(first),
+                (None, Some(second)) => Some(second),
+                (None, None) => None,
+            }
+        }
+        SIP_HOST_MASK => {
+            let first = memchr::memchr3(b'/', b';', b'?', slice);
+            let second = memchr::memchr(b'#', slice);
+            match (first, second) {
+                (Some(first), Some(second)) => Some(first.min(second)),
+                (Some(first), None) => Some(first),
+                (None, Some(second)) => Some(second),
+                (None, None) => None,
+            }
+        }
+        QUERY_FRAGMENT_MASK => memchr::memchr2(b'?', b'#', slice),
+        FRAGMENT_MASK => memchr::memchr(b'#', slice),
+        AT_MASK => memchr::memchr(b'@', slice),
+        COLON_MASK => memchr::memchr(b':', slice),
+        CLOSE_BRACKET_MASK => memchr::memchr(b']', slice),
+        _ => slice
+            .iter()
+            .position(|&byte| byte < 128 && mask & (1u128 << byte) != 0),
+    };
+    relative.unwrap_or(len)
 }
 
-fn find_suffix_end(bytes: &[u8], start: usize, delimiters: &[u8]) -> usize {
-    start + cspn(bytes, start, delimiters)
+fn find_suffix_end(bytes: &[u8], start: usize, mask: u128) -> usize {
+    start + cspn(bytes, start, mask)
 }
 
 fn split_suffix<'a>(
     bytes: &'a [u8],
     cursor: &mut usize,
     rest: &mut u8,
-    delimiters: &[u8],
+    delimiters: u128,
 ) -> Option<&'a [u8]> {
     if *rest == 0 {
         return None;
@@ -60,8 +126,159 @@ fn split_suffix<'a>(
     Some(&bytes[start..end])
 }
 
-fn string_component(bytes: Vec<u8>, component: &'static str) -> Result<Option<String>, UrlError> {
-    bytes_to_string(bytes, component).map(Some)
+fn string_component(
+    bytes: Vec<u8>,
+    component: &'static str,
+) -> Result<Option<CompactString>, UrlError> {
+    bytes_to_string(bytes, component).map(|value| Some(CompactString::from(value)))
+}
+
+fn input_slice<'a>(input: &'a str, raw: &[u8]) -> &'a str {
+    let offset = raw.as_ptr() as usize - input.as_ptr() as usize;
+    input
+        .get(offset..offset + raw.len())
+        .expect("URL component boundaries come from ASCII delimiters")
+}
+
+fn canonized_component(
+    input: &str,
+    raw: &[u8],
+    component: &'static str,
+    input_has_percent: bool,
+    canonize_component: impl FnOnce(&[u8]) -> Result<Vec<u8>, UrlError>,
+) -> Result<Option<CompactString>, UrlError> {
+    // Upstream copies the prefix before the first percent sign without
+    // validation. When no percent sign exists, the component is therefore
+    // byte-identical to the input and can reuse the original UTF-8 slice.
+    if input_has_percent && raw.contains(&b'%') {
+        string_component(canonize_component(raw)?, component)
+    } else {
+        Ok(Some(CompactString::from(input_slice(input, raw))))
+    }
+}
+
+fn fast_simple_sip_url(input: &str, bytes: &[u8]) -> Option<Url> {
+    // SIP request targets and name-addr URLs are overwhelmingly of the form
+    // sip:user@host[:port][;params]. Construct that canonical shape directly;
+    // passwords, brackets, paths, queries, escapes, and every other less
+    // common production fall through to the fully general upstream-compatible
+    // parser below.
+    if bytes.len() < 5 {
+        return None;
+    }
+    let (scheme, authority_start) = if bytes.starts_with(b"sip:") {
+        (UrlScheme::Sip, 4)
+    } else if bytes.starts_with(b"sips:") {
+        (UrlScheme::Sips, 5)
+    } else {
+        return None;
+    };
+
+    let rest = &bytes[authority_start..];
+    let mut at = None;
+    let mut colon = None;
+    let mut authority_len = rest.len();
+    for (index, byte) in rest.iter().copied().enumerate() {
+        match byte {
+            0 | b'%' => return None,
+            b'@' => {
+                if at.is_some() || colon.is_some() {
+                    return None;
+                }
+                at = Some(index);
+            }
+            b':' => {
+                if colon.is_some() {
+                    return None;
+                }
+                colon = Some(index);
+            }
+            b';' | b'/' | b'?' | b'#' => {
+                authority_len = index;
+                break;
+            }
+            b'[' | b']' => return None,
+            _ => {}
+        }
+    }
+    if authority_len == 0 {
+        return None;
+    }
+    // Upstream searches past an initial authority delimiter for `@`, which
+    // is significant for telephone subscribers such as
+    // `sip:1234;phone-context=example.com@gateway`. That shape is not the
+    // simple user@host form handled here, nor is an `@` in a later suffix.
+    if authority_len < rest.len() && rest[authority_len..].contains(&b'@') {
+        return None;
+    }
+    let suffix = &rest[authority_len..];
+    if !suffix.is_empty() && suffix[0] != b';' {
+        return None;
+    }
+    let params = if suffix.is_empty() {
+        None
+    } else {
+        let params = &suffix[1..];
+        if params
+            .iter()
+            .any(|byte| matches!(byte, 0 | b'%' | b'?' | b'#'))
+        {
+            return None;
+        }
+        Some(CompactString::from(input_slice(input, params)))
+    };
+
+    let authority = &rest[..authority_len];
+    let (user, hostport) = if let Some(at) = at.filter(|at| *at < authority_len) {
+        let user = &authority[..at];
+        if user.is_empty() {
+            return None;
+        }
+        (
+            Some(CompactString::from(input_slice(input, user))),
+            &authority[at + 1..],
+        )
+    } else {
+        (None, authority)
+    };
+    if hostport.is_empty() {
+        return None;
+    }
+
+    let port_colon = colon.filter(|colon| *colon < authority_len && Some(*colon) > at);
+    let (host, port) = if let Some(colon) = port_colon {
+        let relative = colon - at.map_or(0, |at| at + 1);
+        let host = &hostport[..relative];
+        let port = &hostport[relative + 1..];
+        if host.is_empty()
+            || (!port.is_empty() && port != b"*" && !port.iter().all(|byte| byte.is_ascii_digit()))
+        {
+            return None;
+        }
+        (
+            CompactString::from(input_slice(input, host)),
+            Some(CompactString::from(input_slice(input, port))),
+        )
+    } else {
+        (CompactString::from(input_slice(input, hostport)), None)
+    };
+
+    Some(Url {
+        scheme,
+        scheme_text: Some(CompactString::from(input_slice(
+            input,
+            &bytes[..authority_start - 1],
+        ))),
+        user,
+        password: None,
+        host: Some(host),
+        port,
+        path: None,
+        params,
+        headers: None,
+        fragment: None,
+        root: false,
+    })
 }
 
 /// Parses a URL using the behavior of upstream Sofia-SIP `url_d()`.
@@ -71,8 +288,11 @@ fn string_component(bytes: Vec<u8>, component: &'static str) -> Result<Option<St
 /// as written, accepts empty authorities for non-SIP schemes, and retains
 /// percent-encoded forms of bytes that are reserved in a given component.
 pub fn parse_url(input: &str) -> Result<Url, UrlError> {
-    let bytes = c_prefix(input.as_bytes());
+    if let Some(url) = fast_simple_sip_url(input, input.as_bytes()) {
+        return Ok(url);
+    }
 
+    let (bytes, input_has_percent) = c_prefix_and_percent(input.as_bytes());
     if bytes == b"*" {
         return Ok(Url::any());
     }
@@ -81,10 +301,16 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
     let mut scheme = UrlScheme::Unknown;
     let mut scheme_text = None;
 
-    let scheme_len = cspn(bytes, 0, b":/?#");
+    let scheme_len = cspn(bytes, 0, SCHEME_MASK);
     if scheme_len != 0 && byte_at(bytes, scheme_len) == b':' {
-        let canonized_scheme = canonize(&bytes[..scheme_len], "scheme", b"+", &[])?;
-        let canonized_scheme = bytes_to_string(canonized_scheme, "scheme")?;
+        let canonized_scheme = canonized_component(
+            input,
+            &bytes[..scheme_len],
+            "scheme",
+            input_has_percent,
+            |raw| canonize(raw, "scheme", b"+", &[]),
+        )?
+        .expect("a present URL scheme produces a component");
         // Upstream never rejects a scheme for its characters: anything that
         // canonizes successfully becomes url_unknown there, which this port
         // represents as Custom. Only malformed percent escapes (reported by
@@ -108,8 +334,8 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
     let have_authority = !scheme.is_opaque() && !invalid_scheme;
 
     if scheme.is_sip() {
-        let mut n = cspn(bytes, start, b"@/;?#");
-        let p = cspn(bytes, start + n, b"@");
+        let mut n = cspn(bytes, start, SIP_AUTHORITY_MASK);
+        let p = cspn(bytes, start + n, AT_MASK);
         let mut host_start = start;
 
         if byte_at(bytes, start + n + p) == b'@' {
@@ -118,16 +344,16 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
             host_start = start + n + 1;
         }
 
-        n += cspn(bytes, start + n, b"/;?#");
+        n += cspn(bytes, start + n, SIP_HOST_MASK);
         end = start + n;
         host_span = Some((host_start, end));
     } else if have_authority {
         if scheme == UrlScheme::Wv {
-            let mut n = cspn(bytes, start, b"@#?;");
+            let mut n = cspn(bytes, start, WV_AUTHORITY_MASK);
             if byte_at(bytes, start + n) == b'@' {
                 user_span = Some((start, start + n));
                 let host_start = start + n + 1;
-                n += cspn(bytes, start + n, b";?#");
+                n += cspn(bytes, start + n, WV_HOST_MASK);
                 end = start + n;
                 host_span = Some((host_start, end));
             } else {
@@ -139,14 +365,14 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
             end = start;
         } else {
             let authority_start;
-            let first_delimiters: &[u8];
+            let first_delimiters: u128;
             if byte_at(bytes, start) == b'/' && byte_at(bytes, start + 1) == b'/' {
                 root = true;
                 authority_start = start + 2;
-                first_delimiters = b"/?#@[]";
+                first_delimiters = ROOT_AUTHORITY_MASK;
             } else {
                 authority_start = start;
-                first_delimiters = b"@;/?#";
+                first_delimiters = AUTHORITY_MASK;
             }
 
             let mut n = cspn(bytes, authority_start, first_delimiters);
@@ -159,7 +385,7 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
             // Upstream scans for the authority end unconditionally: for a
             // bracketed IPv6 literal the first scan stops at `[` and this
             // second scan consumes the rest of the host.
-            n += cspn(bytes, authority_start + n, b";/?#");
+            n += cspn(bytes, authority_start + n, AUTHORITY_END_MASK);
             end = authority_start + n;
             host_span = Some((host_start, end));
         }
@@ -167,7 +393,11 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
         // Opaque URLs have no authority. Valid opaque schemes scan for
         // path, parameters, query, or fragment; upstream url_invalid scans
         // for a fragment only.
-        let delimiters: &[u8] = if invalid_scheme { b"#" } else { b"/;?#" };
+        let delimiters: u128 = if invalid_scheme {
+            FRAGMENT_MASK
+        } else {
+            SIP_HOST_MASK
+        };
         let n = cspn(bytes, start, delimiters);
         end = start + n;
         user_span = Some((start, end));
@@ -199,7 +429,7 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
         let split;
 
         if byte_at(authority, 0) == b'[' {
-            let close = cspn(authority, 0, b"]");
+            let close = cspn(authority, 0, CLOSE_BRACKET_MASK);
             if byte_at(authority, close) == b']'
                 && (close + 1 == authority.len() || byte_at(authority, close + 1) == b':')
             {
@@ -208,7 +438,7 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
                 return Err(UrlError::MalformedAuthority);
             }
         } else {
-            split = cspn(authority, 0, b":");
+            split = cspn(authority, 0, COLON_MASK);
         }
 
         if split == 0
@@ -234,13 +464,13 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
     let mut fragment_raw = None;
 
     if rest == b'/' {
-        path_raw = split_suffix(bytes, &mut cursor, &mut rest, b"?#");
+        path_raw = split_suffix(bytes, &mut cursor, &mut rest, QUERY_FRAGMENT_MASK);
     }
     if rest == b';' {
-        params_raw = split_suffix(bytes, &mut cursor, &mut rest, b"?#");
+        params_raw = split_suffix(bytes, &mut cursor, &mut rest, QUERY_FRAGMENT_MASK);
     }
     if rest == b'?' {
-        headers_raw = split_suffix(bytes, &mut cursor, &mut rest, b"#");
+        headers_raw = split_suffix(bytes, &mut cursor, &mut rest, FRAGMENT_MASK);
     }
     if rest == b'#' {
         fragment_raw = Some(&bytes[cursor..]);
@@ -252,25 +482,32 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
 
     let user = match user_raw {
         Some(raw) if scheme.is_sip() => {
-            string_component(canonize(raw, "user", SIP_USER_UNRESERVED, &[])?, "user")?
+            canonized_component(input, raw, "user", input_has_percent, |raw| {
+                canonize(raw, "user", SIP_USER_UNRESERVED, &[])
+            })?
         }
-        Some(raw) => string_component(canonize(raw, "user", USER_UNRESERVED, &[])?, "user")?,
+        Some(raw) => canonized_component(input, raw, "user", input_has_percent, |raw| {
+            canonize(raw, "user", USER_UNRESERVED, &[])
+        })?,
         None => None,
     };
 
     let password = match password_raw {
-        Some(raw) if scheme.is_sip() => string_component(
-            canonize(raw, "password", SIP_PASS_UNRESERVED, &[])?,
-            "password",
-        )?,
-        Some(raw) => {
-            string_component(canonize(raw, "password", PASS_UNRESERVED, &[])?, "password")?
+        Some(raw) if scheme.is_sip() => {
+            canonized_component(input, raw, "password", input_has_percent, |raw| {
+                canonize(raw, "password", SIP_PASS_UNRESERVED, &[])
+            })?
         }
+        Some(raw) => canonized_component(input, raw, "password", input_has_percent, |raw| {
+            canonize(raw, "password", PASS_UNRESERVED, &[])
+        })?,
         None => None,
     };
 
     let host = match host_raw {
-        Some(raw) => string_component(canonize2(raw, "host", &reserved_mask())?, "host")?,
+        Some(raw) => canonized_component(input, raw, "host", input_has_percent, |raw| {
+            canonize2(raw, "host", reserved_mask())
+        })?,
         None => None,
     };
 
@@ -292,44 +529,50 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
             );
 
             if validates_port {
-                let canonized = canonize2(raw, "port", &reserved_mask())?;
+                let canonized =
+                    canonized_component(input, raw, "port", input_has_percent, |raw| {
+                        canonize2(raw, "port", reserved_mask())
+                    })?
+                    .expect("a present URL port produces a component");
                 let valid = canonized.is_empty()
-                    || canonized == b"*"
-                    || canonized.iter().all(u8::is_ascii_digit);
+                    || canonized == "*"
+                    || canonized.bytes().all(|byte| byte.is_ascii_digit());
                 if !valid {
                     return Err(UrlError::InvalidPort);
                 }
-                string_component(canonized, "port")?
+                Some(canonized)
             } else {
-                bytes_to_string(raw.to_vec(), "port").map(Some)?
+                Some(CompactString::from(input_slice(input, raw)))
             }
         }
         None => None,
     };
 
     let path = match path_raw {
-        Some(raw) => string_component(
-            canonize(raw, "path", PATH_DECODE_UNRESERVED, PATH_SYNTAX_CHARS)?,
-            "path",
-        )?,
+        Some(raw) => canonized_component(input, raw, "path", input_has_percent, |raw| {
+            canonize(raw, "path", PATH_DECODE_UNRESERVED, PATH_SYNTAX_CHARS)
+        })?,
         None => None,
     };
 
     let params = match params_raw {
-        Some(raw) => string_component(
-            canonize(raw, "params", PARAM_DECODE_UNRESERVED, PARAM_SYNTAX_CHARS)?,
-            "params",
-        )?,
+        Some(raw) => canonized_component(input, raw, "params", input_has_percent, |raw| {
+            canonize(raw, "params", PARAM_DECODE_UNRESERVED, PARAM_SYNTAX_CHARS)
+        })?,
         None => None,
     };
 
     let headers = match headers_raw {
-        Some(raw) => string_component(canonize3(raw, "headers", &reserved_mask())?, "headers")?,
+        Some(raw) => canonized_component(input, raw, "headers", input_has_percent, |raw| {
+            canonize3(raw, "headers", reserved_mask())
+        })?,
         None => None,
     };
 
     let fragment = match fragment_raw {
-        Some(raw) => string_component(canonize2(raw, "fragment", &uric_mask())?, "fragment")?,
+        Some(raw) => canonized_component(input, raw, "fragment", input_has_percent, |raw| {
+            canonize2(raw, "fragment", uric_mask())
+        })?,
         None => None,
     };
 
@@ -346,4 +589,61 @@ pub fn parse_url(input: &str) -> Result<Url, UrlError> {
         fragment,
         root,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scalar_cspn(bytes: &[u8], start: usize, mask: u128) -> usize {
+        if start >= bytes.len() {
+            return 0;
+        }
+        bytes[start..]
+            .iter()
+            .position(|&byte| byte < 128 && mask & (1u128 << byte) != 0)
+            .unwrap_or(bytes.len() - start)
+    }
+
+    #[test]
+    fn vectorized_cspn_matches_scalar_delimiter_scan() {
+        let masks = [
+            SCHEME_MASK,
+            SIP_AUTHORITY_MASK,
+            AT_MASK,
+            SIP_HOST_MASK,
+            WV_AUTHORITY_MASK,
+            WV_HOST_MASK,
+            ROOT_AUTHORITY_MASK,
+            AUTHORITY_MASK,
+            AUTHORITY_END_MASK,
+            FRAGMENT_MASK,
+            CLOSE_BRACKET_MASK,
+            COLON_MASK,
+            QUERY_FRAGMENT_MASK,
+        ];
+        let alphabet = [
+            0, 1, b':', b'/', b'?', b'#', b'@', b';', b'[', b']', b'%', b'a', b'Z', 0x7f, 0x80,
+            0xff,
+        ];
+        let mut state = 0x243f_6a88_85a3_08d3u64;
+        for len in 0..300usize {
+            let mut bytes = Vec::with_capacity(len);
+            for _ in 0..len {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                bytes.push(alphabet[(state as usize) % alphabet.len()]);
+            }
+            for start in 0..=len {
+                for mask in masks {
+                    assert_eq!(
+                        cspn(&bytes, start, mask),
+                        scalar_cspn(&bytes, start, mask),
+                        "len {len} start {start} mask {mask:x}"
+                    );
+                }
+            }
+        }
+    }
 }

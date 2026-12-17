@@ -22,7 +22,7 @@ impl UrlMapKey {
     fn new(mut url: Url) -> Self {
         // url_map_new() upstream normalizes a missing path to an empty path.
         if url.path.is_none() {
-            url.path = Some(String::new());
+            url.path = Some(compact_str::CompactString::default());
         }
         Self { url }
     }
@@ -188,7 +188,7 @@ impl<T> UrlMap<T> {
                 continue;
             }
             let mut candidate_url = key.url.clone();
-            candidate_url.path = Some(candidate_path.to_owned());
+            candidate_url.path = Some(compact_str::CompactString::from(candidate_path));
             let candidate = UrlMapKey::new(candidate_url);
             if let Some((key, value)) = self.entries.get_key_value(&candidate) {
                 return Some((&key.url, value));

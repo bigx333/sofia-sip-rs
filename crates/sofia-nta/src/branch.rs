@@ -131,7 +131,7 @@ impl SentBy {
                 .iter()
                 .map(|byte| byte.to_ascii_lowercase())
                 .collect(),
-            port: via.port.clone(),
+            port: via.port.as_ref().map(|port| port.to_vec()),
         }
     }
 }
@@ -209,8 +209,10 @@ impl ClientTransactionKey {
             branch: normalized_branch(&via.branch.clone()?),
             method: cseq.method.clone(),
             cseq: cseq.sequence,
-            call_id: call_id.id.clone(),
-            from_tag: message.from().and_then(|from| from.tag.clone()),
+            call_id: call_id.id.clone().into(),
+            from_tag: message
+                .from()
+                .and_then(|from| from.tag.as_ref().map(|tag| tag.to_vec())),
         })
     }
 
@@ -288,9 +290,13 @@ impl LegacyTransactionKey {
         let call_id = message.call_id()?;
         Some(Self {
             request_uri: message.request_line().map(|line| line.uri.clone()),
-            to_tag: message.to().and_then(|to| to.tag.clone()),
-            from_tag: message.from().and_then(|from| from.tag.clone()),
-            call_id: call_id.id.clone(),
+            to_tag: message
+                .to()
+                .and_then(|to| to.tag.as_ref().map(|tag| tag.to_vec())),
+            from_tag: message
+                .from()
+                .and_then(|from| from.tag.as_ref().map(|tag| tag.to_vec())),
+            call_id: call_id.id.clone().into(),
             cseq: cseq.sequence,
             method: cseq.method.clone(),
             via_branch: via.branch.as_ref().map(|branch| normalized_branch(branch)),
@@ -299,7 +305,7 @@ impl LegacyTransactionKey {
                 .iter()
                 .map(|byte| byte.to_ascii_lowercase())
                 .collect(),
-            via_port: via.port.clone(),
+            via_port: via.port.as_ref().map(|port| port.to_vec()),
         })
     }
 }
@@ -315,7 +321,10 @@ pub(crate) fn optional_uri_equal(a: &Option<sofia_url::Url>, b: &Option<sofia_ur
 /// Returns the first Via branch parameter in a message.
 #[must_use]
 pub fn top_branch(message: &SipMessage) -> Option<Vec<u8>> {
-    message.vias().first().and_then(|via| via.branch.clone())
+    message
+        .vias()
+        .first()
+        .and_then(|via| via.branch.as_ref().map(|branch| branch.to_vec()))
 }
 
 #[cfg(test)]

@@ -9,10 +9,16 @@ use crate::classes::{
     is_unreserved, is_uric, is_user, is_userinfo, is_word, is_ws, BNF_ALPHA, BNF_LWS, BNF_SAFE,
     BNF_TABLE, BNF_TOKEN,
 };
-use crate::input::{byte_at, map_bnf_input, BnfInput};
+use crate::input::{byte_at, BnfInput};
 
 fn map_span(input: impl BnfInput, f: impl FnOnce(&[u8]) -> usize) -> usize {
-    map_bnf_input(input, f)
+    // Positive byte-class predicates stop at NUL naturally; negated
+    // whitespace predicates test it explicitly at their call sites. Avoiding
+    // a separate C-prefix scan keeps token-sized inputs cheap.
+    match input.as_bnf_bytes() {
+        Some(bytes) => f(bytes),
+        None => 0,
+    }
 }
 
 fn span_while(bytes: &[u8], mut predicate: impl FnMut(u8) -> bool) -> usize {
@@ -28,7 +34,7 @@ pub fn span_ws(input: impl BnfInput) -> usize {
 /// Returns the length before the first space or horizontal tab.
 #[must_use]
 pub fn span_non_ws(input: impl BnfInput) -> usize {
-    map_span(input, |b| span_while(b, |c| !is_ws(c)))
+    map_span(input, |b| span_while(b, |c| c != 0 && !is_ws(c)))
 }
 
 /// Returns the length of the initial CR/LF run.
@@ -43,13 +49,13 @@ pub fn span_crlf(input: impl BnfInput) -> usize {
 /// Returns the length before the first CR or LF.
 #[must_use]
 pub fn span_non_crlf(input: impl BnfInput) -> usize {
-    map_span(input, |b| span_while(b, |c| !is_crlf(c)))
+    map_span(input, |b| span_while(b, |c| c != 0 && !is_crlf(c)))
 }
 
 /// Returns the length before the first linear-whitespace byte.
 #[must_use]
 pub fn span_non_lws(input: impl BnfInput) -> usize {
-    map_span(input, |b| span_while(b, |c| !is_lws(c)))
+    map_span(input, |b| span_while(b, |c| c != 0 && !is_lws(c)))
 }
 
 /// Returns the length of one upstream Sofia-SIP linear-whitespace sequence.
@@ -175,22 +181,27 @@ pub fn span_quoted(input: impl BnfInput) -> usize {
         }
 
         let mut i = 1usize;
-        loop {
-            while i < s.len() && s[i] != b'\\' && s[i] != b'"' {
-                i += 1;
-            }
-            if i >= s.len() {
+        while i < s.len() {
+            // Stop at a NUL as well as at the bytes special to quoted strings.
+            // Searching only as far as the next special byte avoids scanning
+            // the remainder of a long header after the closing quote.
+            let Some(relative) = memchr::memchr3(b'\\', b'"', 0, &s[i..]) else {
                 return 0;
+            };
+            i += relative;
+            match s[i] {
+                b'"' => return i + 1,
+                0 => return 0,
+                _ => {
+                    i += 1;
+                    if i >= s.len() || s[i] == 0 {
+                        return 0;
+                    }
+                    i += 1;
+                }
             }
-            if s[i] == b'"' {
-                return i + 1;
-            }
-            i += 1;
-            if i >= s.len() {
-                return 0;
-            }
-            i += 1;
         }
+        0
     })
 }
 
@@ -211,9 +222,10 @@ pub fn span_comment(input: impl BnfInput) -> usize {
         let mut i = 1usize;
         while i < s.len() {
             match s[i] {
+                0 => return 0,
                 b'\\' => {
                     i += 1;
-                    if i >= s.len() {
+                    if i >= s.len() || s[i] == 0 {
                         return 0;
                     }
                     i += 1;

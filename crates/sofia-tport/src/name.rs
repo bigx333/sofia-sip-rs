@@ -195,7 +195,7 @@ impl TpName {
             default_protocol_for_url(url)
         };
 
-        let mut host = url.host.clone().ok_or(TportError::MissingHost)?;
+        let mut host = url.host.clone().ok_or(TportError::MissingHost)?.to_string();
         if let Some(maddr) = url_param(params, "maddr").filter(|value| !value.is_empty()) {
             host = maddr.to_owned();
         }

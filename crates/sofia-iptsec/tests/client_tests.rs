@@ -198,7 +198,7 @@ fn authentication_info_nextnonce_replaces_nonce_and_resets_count() {
     );
 
     assert_eq!(
-        client.add_authentication_info(&[b"nextnonce=\"nonce-next\"".to_vec()], false),
+        client.add_authentication_info(&[b"nextnonce=\"nonce-next\"".to_vec().into()], false),
         1
     );
     assert!(client.authenticate_sip(&mut request).unwrap());
@@ -277,7 +277,7 @@ fn ambiguous_proxy_nextnonce_is_not_applied_to_other_realms() {
     client.add_credentials(AuthCredentials::new("Digest", "proxy-a", "user", "pass"));
     client.add_credentials(AuthCredentials::new("Digest", "proxy-b", "user", "pass"));
 
-    let info = vec![b"nextnonce=\"shared-nonce\"".to_vec()];
+    let info = vec![b"nextnonce=\"shared-nonce\"".to_vec().into()];
     assert_eq!(client.add_authentication_info(&info, true), 0);
 
     let mut request = SipMessage::request_str(SipMethod::Register, "sip:example").unwrap();
@@ -497,5 +497,8 @@ fn http_basic_client_credentials() {
     assert!(client.authenticate_http(&mut request).unwrap());
     let authorization = http_authorization(&request, false);
     assert_eq!(authorization.scheme, b"Basic");
-    assert_eq!(authorization.params, vec![b"dXNlcjE6c2VjcmV0".to_vec()]);
+    assert_eq!(
+        authorization.params,
+        vec![sofia_msg::MsgParam::from_slice(b"dXNlcjE6c2VjcmV0")]
+    );
 }

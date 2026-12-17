@@ -1,12 +1,13 @@
 //! SIP name-addr/addr-spec, Contact, and Via types.
 
+use bytes::BufMut;
 use sofia_bnf::{is_lws, span_token, span_token_lws};
 use sofia_msg::{msg_comment_d, msg_hostport_d, msg_quoted_d, MsgParam};
 use sofia_url::{Url, UrlScheme};
 
 use crate::error::{Result, SipError};
 use crate::syntax::{
-    byte_at, encode_list, encode_params, param_vec, parse_comma_list, parse_params, require_end,
+    byte_at, encode_list, encode_params_into, param, parse_comma_list, parse_params, require_end,
     skip_lws,
 };
 
@@ -27,14 +28,14 @@ pub struct NameAddr {
     /// Display name exactly as written. Quoted display names retain their
     /// quotes, matching upstream. An explicitly empty display before `<...>`
     /// is `Some("")`; an addr-spec without a display is `None`.
-    pub display: Option<Vec<u8>>,
+    pub display: Option<MsgParam>,
     /// Address URL.
-    pub url: Url,
+    pub url: Box<Url>,
     /// Header parameters following the address.
     pub params: Vec<MsgParam>,
     /// Deprecated trailing comment. Contact and Via parsers accept comments
     /// but, like upstream, do not serialize them.
-    pub comment: Option<Vec<u8>>,
+    pub comment: Option<MsgParam>,
 }
 
 impl NameAddr {
@@ -114,12 +115,14 @@ pub(crate) fn parse_name_addr_at(
         if byte_at(input, pos + consumed) != b'<' {
             return Err(SipError::InvalidToken);
         }
-        display = Some(quoted.to_vec());
+        display = Some(MsgParam::from_slice(quoted));
         pos += consumed;
     } else {
         let display_len = span_token_lws(&input[pos.min(input.len())..]);
         if byte_at(input, pos + display_len) == b'<' {
-            display = Some(trim_trailing_lws(&input[pos..pos + display_len]).to_vec());
+            display = Some(MsgParam::from_slice(trim_trailing_lws(
+                &input[pos..pos + display_len],
+            )));
             pos += display_len;
         }
     }
@@ -127,16 +130,14 @@ pub(crate) fn parse_name_addr_at(
     if byte_at(input, pos) == b'<' {
         bracketed = true;
         if display.is_none() {
-            display = Some(Vec::new());
+            display = Some(MsgParam::new());
         }
         pos += 1;
         let url_start = pos;
-        while pos < input.len() && input[pos] != b'>' {
-            pos += 1;
-        }
-        if pos >= input.len() {
+        let Some(close) = memchr::memchr(b'>', &input[pos.min(input.len())..]) else {
             return Err(SipError::InvalidToken);
-        }
+        };
+        pos += close;
         url_bytes = &input[url_start..pos];
         pos += 1;
         pos = skip_lws(input, pos);
@@ -172,14 +173,14 @@ pub(crate) fn parse_name_addr_at(
     let mut comment = None;
     if options.allow_comment && byte_at(input, pos) == b'(' {
         let (parsed, consumed) = msg_comment_d(&input[pos..]).map_err(SipError::Message)?;
-        comment = Some(parsed);
+        comment = Some(MsgParam::from_slice(&parsed));
         pos += consumed;
     }
 
     Ok((
         NameAddr {
             display,
-            url,
+            url: Box::new(url),
             params,
             comment,
         },
@@ -201,38 +202,67 @@ fn user_requires_brackets(url: &Url) -> bool {
             .is_some_and(|password| password.bytes().any(|byte| byte == b','))
 }
 
-pub(crate) fn encode_name_addr(addr: &NameAddr, force_brackets: bool, compact: bool) -> Vec<u8> {
+pub(crate) fn encode_addr_parts_into(
+    display: Option<&[u8]>,
+    url: &Url,
+    params: &[MsgParam],
+    comment: Option<&[u8]>,
+    force_brackets: bool,
+    compact: bool,
+    out: &mut impl BufMut,
+) {
     let brackets = force_brackets
-        || addr.display.is_some()
-        || addr.url.params.is_some()
-        || addr.url.headers.is_some()
-        || user_requires_brackets(&addr.url);
+        || display.is_some()
+        || url.params.is_some()
+        || url.headers.is_some()
+        || user_requires_brackets(url);
 
-    let mut out = Vec::new();
-    if let Some(display) = &addr.display {
+    if let Some(display) = display {
         if !display.is_empty() {
-            out.extend_from_slice(display);
+            out.put_slice(display);
             if !compact {
-                out.push(b' ');
+                out.put_u8(b' ');
             }
         }
     }
     if brackets {
-        out.push(b'<');
+        out.put_u8(b'<');
     }
-    out.extend_from_slice(addr.url.to_string().as_bytes());
+    url.append_to(out);
     if brackets {
-        out.push(b'>');
+        out.put_u8(b'>');
     }
-    out.extend_from_slice(&encode_params(&addr.params));
-    if let Some(comment) = &addr.comment {
+    encode_params_into(params, out);
+    if let Some(comment) = comment {
         if !compact {
-            out.push(b' ');
+            out.put_u8(b' ');
         }
-        out.push(b'(');
-        out.extend_from_slice(comment);
-        out.push(b')');
+        out.put_u8(b'(');
+        out.put_slice(comment);
+        out.put_u8(b')');
     }
+}
+
+pub(crate) fn encode_name_addr_into(
+    addr: &NameAddr,
+    force_brackets: bool,
+    compact: bool,
+    out: &mut impl BufMut,
+) {
+    encode_addr_parts_into(
+        addr.display.as_deref(),
+        &addr.url,
+        &addr.params,
+        addr.comment.as_deref(),
+        force_brackets,
+        compact,
+        out,
+    );
+}
+
+pub(crate) fn encode_name_addr(addr: &NameAddr, force_brackets: bool, compact: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(addr.url.encoded_len() + 32);
+    encode_name_addr_into(addr, force_brackets, compact, &mut out);
     out
 }
 
@@ -240,18 +270,18 @@ pub(crate) fn encode_name_addr(addr: &NameAddr, force_brackets: bool, compact: b
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Addr {
     /// Display name exactly as written.
-    pub display: Option<Vec<u8>>,
+    pub display: Option<MsgParam>,
     /// Address URL.
-    pub url: Url,
+    pub url: Box<Url>,
     /// Header parameters.
     pub params: Vec<MsgParam>,
     /// Shortcut to the first `tag` parameter.
-    pub tag: Option<Vec<u8>>,
+    pub tag: Option<MsgParam>,
 }
 
 impl std::convert::From<NameAddr> for Addr {
     fn from(addr: NameAddr) -> Self {
-        let tag = param_vec(&addr.params, b"tag");
+        let tag = param(&addr.params, b"tag").map(MsgParam::from_slice);
         Self {
             display: addr.display,
             url: addr.url,
@@ -280,16 +310,21 @@ impl Addr {
     }
 
     fn encode_with_compact(&self, compact: bool) -> Vec<u8> {
-        encode_name_addr(
-            &NameAddr {
-                display: self.display.clone(),
-                url: self.url.clone(),
-                params: self.params.clone(),
-                comment: None,
-            },
+        let mut out = Vec::with_capacity(self.url.encoded_len() + 32);
+        self.encode_with_compact_into(compact, &mut out);
+        out
+    }
+
+    pub(crate) fn encode_with_compact_into(&self, compact: bool, out: &mut impl BufMut) {
+        encode_addr_parts_into(
+            self.display.as_deref(),
+            &self.url,
+            &self.params,
+            None,
             false,
             compact,
-        )
+            out,
+        );
     }
 }
 
@@ -305,17 +340,17 @@ pub type ReplyTo = Addr;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contact {
     /// Display name exactly as written.
-    pub display: Option<Vec<u8>>,
+    pub display: Option<MsgParam>,
     /// Contact URL.
-    pub url: Url,
+    pub url: Box<Url>,
     /// Header parameters.
     pub params: Vec<MsgParam>,
     /// Accepted deprecated comment. It is never serialized, as in upstream.
-    pub comment: Option<Vec<u8>>,
+    pub comment: Option<MsgParam>,
     /// Shortcut to the `q` parameter.
-    pub q: Option<Vec<u8>>,
+    pub q: Option<MsgParam>,
     /// Shortcut to the `expires` parameter.
-    pub expires: Option<Vec<u8>>,
+    pub expires: Option<MsgParam>,
 }
 
 impl Contact {
@@ -347,16 +382,34 @@ impl Contact {
     }
 
     fn encode_with_compact(&self, compact: bool) -> Vec<u8> {
-        encode_name_addr(
-            &NameAddr {
-                display: self.display.clone(),
-                url: self.url.clone(),
-                params: self.params.clone(),
-                comment: None,
-            },
+        let mut out = Vec::with_capacity(self.url.encoded_len() + 32);
+        self.encode_with_compact_into(compact, &mut out);
+        out
+    }
+
+    pub(crate) fn encode_with_compact_into(&self, compact: bool, out: &mut impl BufMut) {
+        encode_addr_parts_into(
+            self.display.as_deref(),
+            &self.url,
+            &self.params,
+            None,
             false,
             compact,
-        )
+            out,
+        );
+    }
+
+    pub(crate) fn encode_list_into(items: &[Self], compact: bool, out: &mut impl BufMut) {
+        for (index, item) in items.iter().enumerate() {
+            if index != 0 {
+                if compact {
+                    out.put_u8(b',');
+                } else {
+                    out.put_slice(b", ");
+                }
+            }
+            item.encode_with_compact_into(compact, out);
+        }
     }
 
     /// Encodes a complete comma-separated Contact header value.
@@ -372,10 +425,25 @@ impl Contact {
     }
 }
 
+fn param_name_value(param: &[u8]) -> (&[u8], &[u8]) {
+    match param.iter().position(|byte| *byte == b'=') {
+        Some(equal) => (&param[..equal], &param[equal + 1..]),
+        None => (param, &param[..0]),
+    }
+}
+
 impl std::convert::From<NameAddr> for Contact {
     fn from(addr: NameAddr) -> Self {
-        let q = param_vec(&addr.params, b"q");
-        let expires = param_vec(&addr.params, b"expires");
+        let mut q = None;
+        let mut expires = None;
+        for param in &addr.params {
+            let (name, value) = param_name_value(param);
+            if name.eq_ignore_ascii_case(b"q") {
+                q = Some(MsgParam::from_slice(value));
+            } else if name.eq_ignore_ascii_case(b"expires") {
+                expires = Some(MsgParam::from_slice(value));
+            }
+        }
         Self {
             display: addr.display,
             url: addr.url,
@@ -425,32 +493,32 @@ pub(crate) fn encode_route_entries_compact(items: &[RouteEntry]) -> Vec<u8> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Via {
     /// Transport protocol, canonicalized for the well-known SIP transports.
-    pub protocol: Vec<u8>,
+    pub protocol: MsgParam,
     /// Sent-by host. Bracketed IPv6 references retain their brackets.
-    pub host: Vec<u8>,
+    pub host: MsgParam,
     /// Optional sent-by port as written.
-    pub port: Option<Vec<u8>>,
+    pub port: Option<MsgParam>,
     /// Via parameters.
     pub params: Vec<MsgParam>,
     /// Accepted deprecated comment. It is never serialized, as in upstream.
-    pub comment: Option<Vec<u8>>,
+    pub comment: Option<MsgParam>,
     /// Shortcut to `ttl`.
-    pub ttl: Option<Vec<u8>>,
+    pub ttl: Option<MsgParam>,
     /// Shortcut to `maddr`.
-    pub maddr: Option<Vec<u8>>,
+    pub maddr: Option<MsgParam>,
     /// Shortcut to `received`.
-    pub received: Option<Vec<u8>>,
+    pub received: Option<MsgParam>,
     /// Shortcut to `branch`.
-    pub branch: Option<Vec<u8>>,
+    pub branch: Option<MsgParam>,
     /// Shortcut to `rport`. A valueless rport is represented as `Some(b"")`.
-    pub rport: Option<Vec<u8>>,
+    pub rport: Option<MsgParam>,
     /// Shortcut to `comp`.
-    pub comp: Option<Vec<u8>>,
+    pub comp: Option<MsgParam>,
     /// Shortcut to `sigcomp-id` (an extension parameter not special-cased by C).
-    pub sigcomp_id: Option<Vec<u8>>,
+    pub sigcomp_id: Option<MsgParam>,
 }
 
-fn canonical_transport(compact: &[u8]) -> Vec<u8> {
+fn canonical_transport(compact: MsgParam) -> MsgParam {
     const KNOWN: [&[u8]; 6] = [
         b"SIP/2.0/UDP",
         b"SIP/2.0/TCP",
@@ -460,14 +528,40 @@ fn canonical_transport(compact: &[u8]) -> Vec<u8> {
         b"SIP/2.0/TLS",
     ];
     for known in KNOWN {
-        if compact.eq_ignore_ascii_case(known) {
-            return known.to_vec();
+        if compact.as_slice() == known {
+            return compact;
         }
     }
-    compact.to_vec()
+    for known in KNOWN {
+        if compact.eq_ignore_ascii_case(known) {
+            return MsgParam::from_slice(known);
+        }
+    }
+    compact
 }
 
-pub(crate) fn parse_transport_prefix(input: &[u8], pos: usize) -> Result<(Vec<u8>, usize)> {
+pub(crate) fn parse_transport_prefix(input: &[u8], pos: usize) -> Result<(MsgParam, usize)> {
+    // Canonical Via values overwhelmingly use one exact contiguous transport
+    // token. Recognize that shape before the general whitespace-tolerant
+    // three-token parser reconstructs the same bytes piece by piece.
+    const CANONICAL: [&[u8]; 6] = [
+        b"SIP/2.0/UDP",
+        b"SIP/2.0/TCP",
+        b"SIP/2.0/SCTP",
+        b"SIP/2.0/WSS",
+        b"SIP/2.0/WS",
+        b"SIP/2.0/TLS",
+    ];
+    let rest = &input[pos.min(input.len())..];
+    for known in CANONICAL {
+        if rest.starts_with(known) && is_lws(byte_at(input, pos + known.len())) {
+            return Ok((
+                MsgParam::from_slice(known),
+                skip_lws(input, pos + known.len()),
+            ));
+        }
+    }
+
     let mut cursor = pos;
     let first_len = span_token(&input[cursor.min(input.len())..]);
     if first_len == 0 {
@@ -501,13 +595,13 @@ pub(crate) fn parse_transport_prefix(input: &[u8], pos: usize) -> Result<(Vec<u8
     }
     cursor += third_len;
 
-    let mut compact = Vec::with_capacity(first_len + second_len + third_len + 2);
+    let mut compact = MsgParam::with_capacity(first_len + second_len + third_len + 2);
     compact.extend_from_slice(&input[pos..first_end]);
     compact.push(b'/');
     compact.extend_from_slice(&input[second_start..second_start + second_len]);
     compact.push(b'/');
     compact.extend_from_slice(&input[third_start..third_start + third_len]);
-    Ok((canonical_transport(&compact), skip_lws(input, cursor)))
+    Ok((canonical_transport(compact), skip_lws(input, cursor)))
 }
 
 impl Via {
@@ -522,23 +616,52 @@ impl Via {
         let mut comment = None;
         if byte_at(input, pos) == b'(' {
             let (parsed, consumed) = msg_comment_d(&input[pos..]).map_err(SipError::Message)?;
-            comment = Some(parsed);
+            comment = Some(MsgParam::from_slice(&parsed));
             pos += consumed;
         }
         pos = skip_lws(input, pos);
+
+        let mut ttl = None;
+        let mut maddr = None;
+        let mut received = None;
+        let mut branch = None;
+        let mut rport = None;
+        let mut comp = None;
+        let mut sigcomp_id = None;
+        for param in &params {
+            let (name, value) = match param.iter().position(|byte| *byte == b'=') {
+                Some(equal) => (&param[..equal], &param[equal + 1..]),
+                None => (param.as_slice(), &param[..0]),
+            };
+            if name.eq_ignore_ascii_case(b"ttl") {
+                ttl = Some(MsgParam::from_slice(value));
+            } else if name.eq_ignore_ascii_case(b"maddr") {
+                maddr = Some(MsgParam::from_slice(value));
+            } else if name.eq_ignore_ascii_case(b"received") {
+                received = Some(MsgParam::from_slice(value));
+            } else if name.eq_ignore_ascii_case(b"branch") {
+                branch = Some(MsgParam::from_slice(value));
+            } else if name.eq_ignore_ascii_case(b"rport") {
+                rport = Some(MsgParam::from_slice(value));
+            } else if name.eq_ignore_ascii_case(b"comp") {
+                comp = Some(MsgParam::from_slice(value));
+            } else if name.eq_ignore_ascii_case(b"sigcomp-id") {
+                sigcomp_id = Some(MsgParam::from_slice(value));
+            }
+        }
 
         Ok((
             Self {
                 protocol,
                 host,
                 port,
-                ttl: param_vec(&params, b"ttl"),
-                maddr: param_vec(&params, b"maddr"),
-                received: param_vec(&params, b"received"),
-                branch: param_vec(&params, b"branch"),
-                rport: param_vec(&params, b"rport"),
-                comp: param_vec(&params, b"comp"),
-                sigcomp_id: param_vec(&params, b"sigcomp-id"),
+                ttl,
+                maddr,
+                received,
+                branch,
+                rport,
+                comp,
+                sigcomp_id,
                 params,
                 comment,
             },
@@ -555,15 +678,42 @@ impl Via {
     /// exactly as upstream `sip_via_e()` does.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = self.protocol.clone();
-        out.push(b' ');
-        out.extend_from_slice(&self.host);
-        if let Some(port) = &self.port {
-            out.push(b':');
-            out.extend_from_slice(port);
-        }
-        out.extend_from_slice(&encode_params(&self.params));
+        let capacity = self.protocol.len()
+            + self.host.len()
+            + self.port.as_deref().map_or(0, |port| port.len() + 1)
+            + self
+                .params
+                .iter()
+                .map(|param| param.len() + 1)
+                .sum::<usize>()
+            + 1;
+        let mut out = Vec::with_capacity(capacity);
+        self.encode_into(&mut out);
         out
+    }
+
+    pub(crate) fn encode_into(&self, out: &mut impl BufMut) {
+        out.put_slice(&self.protocol);
+        out.put_u8(b' ');
+        out.put_slice(&self.host);
+        if let Some(port) = &self.port {
+            out.put_u8(b':');
+            out.put_slice(port);
+        }
+        encode_params_into(&self.params, out);
+    }
+
+    pub(crate) fn encode_list_into(items: &[Self], compact: bool, out: &mut impl BufMut) {
+        for (index, item) in items.iter().enumerate() {
+            if index != 0 {
+                if compact {
+                    out.put_u8(b',');
+                } else {
+                    out.put_slice(b", ");
+                }
+            }
+            item.encode_into(out);
+        }
     }
 
     /// Encodes a comma-separated Via header value.

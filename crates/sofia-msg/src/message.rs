@@ -6,9 +6,10 @@
 //! continuation lines, supports incremental input, decodes chunked transfer
 //! coding, and serializes messages into canonical CRLF wire form.
 
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
-use bytes::{Bytes, BytesMut};
+use bytes::{Bytes as SharedBytes, BytesMut};
 use sofia_bnf::{is_digit, is_lws, is_token, is_unreserved, span_token};
 
 use crate::auth::MsgAuth;
@@ -71,21 +72,174 @@ pub fn sip_compact_header_name(name: &[u8]) -> Option<Vec<u8>> {
     Some(long.to_vec())
 }
 
+/// Reference-counted immutable wire bytes used by raw messages.
+///
+/// This has the same cheap clone/slice behavior as [`bytes::Bytes`], while
+/// comparing directly with the byte arrays and slices used throughout the
+/// upstream test vectors.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MsgBytes(SharedBytes);
+
+type Bytes = MsgBytes;
+
+impl MsgBytes {
+    /// Creates an empty value.
+    #[must_use]
+    #[inline]
+    pub fn new() -> Self {
+        Self(SharedBytes::new())
+    }
+
+    /// Creates a value referring to static bytes without copying.
+    #[must_use]
+    #[inline]
+    pub fn from_static(bytes: &'static [u8]) -> Self {
+        Self(SharedBytes::from_static(bytes))
+    }
+
+    /// Copies a byte slice.
+    #[must_use]
+    #[inline]
+    pub fn copy_from_slice(bytes: &[u8]) -> Self {
+        Self(SharedBytes::copy_from_slice(bytes))
+    }
+
+    /// Returns a subslice sharing this value's backing allocation.
+    #[must_use]
+    #[inline]
+    pub fn slice_ref(&self, bytes: &[u8]) -> Self {
+        Self(self.0.slice_ref(bytes))
+    }
+
+    /// Returns the bytes as a slice.
+    #[must_use]
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+}
+
+impl std::fmt::Debug for MsgBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.0, formatter)
+    }
+}
+
+impl std::ops::Deref for MsgBytes {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref()
+    }
+}
+
+impl AsRef<[u8]> for MsgBytes {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl std::borrow::Borrow<[u8]> for MsgBytes {
+    #[inline]
+    fn borrow(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl From<Vec<u8>> for MsgBytes {
+    #[inline]
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(SharedBytes::from(bytes))
+    }
+}
+
+impl From<&[u8]> for MsgBytes {
+    #[inline]
+    fn from(bytes: &[u8]) -> Self {
+        Self::copy_from_slice(bytes)
+    }
+}
+
+impl From<String> for MsgBytes {
+    #[inline]
+    fn from(bytes: String) -> Self {
+        Self(SharedBytes::from(bytes.into_bytes()))
+    }
+}
+
+impl From<&str> for MsgBytes {
+    #[inline]
+    fn from(bytes: &str) -> Self {
+        Self::copy_from_slice(bytes.as_bytes())
+    }
+}
+
+impl From<SharedBytes> for MsgBytes {
+    #[inline]
+    fn from(bytes: SharedBytes) -> Self {
+        Self(bytes)
+    }
+}
+
+impl From<MsgBytes> for SharedBytes {
+    #[inline]
+    fn from(bytes: MsgBytes) -> Self {
+        bytes.0
+    }
+}
+
+impl<const M: usize> PartialEq<[u8; M]> for MsgBytes {
+    #[inline]
+    fn eq(&self, other: &[u8; M]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl<const M: usize> PartialEq<&[u8; M]> for MsgBytes {
+    #[inline]
+    fn eq(&self, other: &&[u8; M]) -> bool {
+        self.as_slice() == *other
+    }
+}
+
+impl PartialEq<[u8]> for MsgBytes {
+    #[inline]
+    fn eq(&self, other: &[u8]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl PartialEq<&[u8]> for MsgBytes {
+    #[inline]
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.as_slice() == *other
+    }
+}
+
+impl PartialEq<Vec<u8>> for MsgBytes {
+    #[inline]
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
 /// One raw header retained in wire order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawHeader {
     /// Canonical header name. If a compact-expansion hook recognized the
     /// wire name, this is the expanded long name.
-    pub name: Vec<u8>,
+    pub name: Bytes,
     /// Unfolded header value with surrounding whitespace removed.
-    pub value: Vec<u8>,
+    pub value: Bytes,
     /// Header name exactly as it appeared on the wire.
-    pub wire_name: Vec<u8>,
+    pub wire_name: Bytes,
 }
 
 impl RawHeader {
     /// Creates a raw header without validating its token or value bytes.
-    pub fn new(name: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) -> Self {
+    pub fn new(name: impl Into<Bytes>, value: impl Into<Bytes>) -> Self {
         let name = name.into();
         Self {
             wire_name: name.clone(),
@@ -95,7 +249,7 @@ impl RawHeader {
     }
 
     /// Creates a raw header after validating that its name is a token.
-    pub fn try_new(name: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) -> Result<Self> {
+    pub fn try_new(name: impl Into<Bytes>, value: impl Into<Bytes>) -> Result<Self> {
         let name = name.into();
         if name.is_empty() || !name.iter().copied().all(is_token) {
             return Err(MsgError::InvalidHeaderName);
@@ -132,23 +286,23 @@ pub enum StartLine {
     /// `method target version`
     Request {
         /// Method token.
-        method: Vec<u8>,
+        method: Bytes,
         /// Request target bytes. Use [`StartLine::request_url`] to parse it
         /// with `sofia-url` when a typed URL is desired.
-        target: Vec<u8>,
+        target: Bytes,
         /// Protocol version or trailing first-line token.
-        version: Vec<u8>,
+        version: Bytes,
     },
     /// `version status reason`
     Status {
         /// Protocol version, normally `SIP/2.0` or `HTTP/1.x`.
-        version: Vec<u8>,
+        version: Bytes,
         /// Numeric status code. Like upstream, values outside the RFC's
         /// three-digit range are representable; SIP serialization substitutes
         /// 000 for them while HTTP prints them with `%03u`.
         status: u32,
         /// Reason phrase, possibly empty.
-        reason: Vec<u8>,
+        reason: Bytes,
     },
 }
 
@@ -160,6 +314,7 @@ impl StartLine {
                 method,
                 target,
                 version,
+                ..
             } => {
                 let mut out = Vec::with_capacity(method.len() + target.len() + version.len() + 2);
                 out.extend_from_slice(method);
@@ -300,7 +455,7 @@ impl RawMessage {
         self.headers
             .iter()
             .filter(move |header| header.name.eq_ignore_ascii_case(name))
-            .map(|header| header.value.as_slice())
+            .map(|header| &header.value[..])
     }
 
     /// Parses the first `Content-Type` header as a MIME content type.
@@ -397,89 +552,195 @@ fn find_line_end(data: &[u8], pos: usize, eof: bool) -> Option<(usize, usize)> {
     if pos > data.len() {
         return None;
     }
-    let mut index = pos;
-    while index < data.len() {
-        match data[index] {
-            b'\n' => return Some((index, 1)),
-            b'\r' => {
-                if index + 1 < data.len() {
-                    return Some((index, if data[index + 1] == b'\n' { 2 } else { 1 }));
-                }
-                if eof {
-                    return Some((index, 1));
-                }
-                return None;
+    let Some(relative) = memchr::memchr2(b'\r', b'\n', &data[pos.min(data.len())..]) else {
+        return if eof { Some((data.len(), 0)) } else { None };
+    };
+    let index = pos + relative;
+    match data[index] {
+        b'\n' => Some((index, 1)),
+        b'\r' => {
+            if index + 1 < data.len() {
+                Some((index, if data[index + 1] == b'\n' { 2 } else { 1 }))
+            } else if eof {
+                Some((index, 1))
+            } else {
+                None
             }
-            _ => index += 1,
         }
-    }
-    if eof {
-        Some((data.len(), 0))
-    } else {
-        None
+        _ => unreachable!(),
     }
 }
 
-fn unfold_headers(
-    physical_lines: &[Vec<u8>],
-    expander: Option<&CompactHeaderExpander>,
-) -> Result<Vec<RawHeader>> {
-    let mut headers = Vec::new();
-    let mut current: Option<(Vec<u8>, Vec<u8>, Vec<u8>)> = None;
+fn slice_or_copy(backing: Option<&Bytes>, slice: &[u8]) -> Bytes {
+    if slice.is_empty() {
+        return Bytes::new();
+    }
+    match backing {
+        Some(backing) => backing.slice_ref(slice),
+        None => Bytes::copy_from_slice(slice),
+    }
+}
 
-    fn finish(headers: &mut Vec<RawHeader>, current: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>) {
-        if let Some((name, value, wire_name)) = current {
-            let value = trim_lws(&value).to_vec();
-            headers.push(RawHeader {
-                name,
-                value,
-                wire_name,
-            });
+fn interned_header_name(name: &[u8]) -> Option<&'static [u8]> {
+    // Exact-case interning covers the normal wire form of common SIP/HTTP
+    // headers. Unlike slice-backed Bytes, static Bytes need no shared
+    // reference-count operations when a complete datagram is parsed.
+    match name {
+        b"Accept" => Some(b"Accept"),
+        b"Accept-Encoding" => Some(b"Accept-Encoding"),
+        b"Accept-Language" => Some(b"Accept-Language"),
+        b"Alert-Info" => Some(b"Alert-Info"),
+        b"Allow" => Some(b"Allow"),
+        b"Authentication-Info" => Some(b"Authentication-Info"),
+        b"Authorization" => Some(b"Authorization"),
+        b"Call-ID" => Some(b"Call-ID"),
+        b"Call-Info" => Some(b"Call-Info"),
+        b"Contact" => Some(b"Contact"),
+        b"Content-Disposition" => Some(b"Content-Disposition"),
+        b"Content-Encoding" => Some(b"Content-Encoding"),
+        b"Content-Language" => Some(b"Content-Language"),
+        b"Content-Length" => Some(b"Content-Length"),
+        b"Content-Type" => Some(b"Content-Type"),
+        b"CSeq" => Some(b"CSeq"),
+        b"Date" => Some(b"Date"),
+        b"Error-Info" => Some(b"Error-Info"),
+        b"Expires" => Some(b"Expires"),
+        b"From" => Some(b"From"),
+        b"In-Reply-To" => Some(b"In-Reply-To"),
+        b"Max-Forwards" => Some(b"Max-Forwards"),
+        b"Mime-Version" => Some(b"Mime-Version"),
+        b"Min-Expires" => Some(b"Min-Expires"),
+        b"Organization" => Some(b"Organization"),
+        b"Priority" => Some(b"Priority"),
+        b"Proxy-Authenticate" => Some(b"Proxy-Authenticate"),
+        b"Proxy-Authorization" => Some(b"Proxy-Authorization"),
+        b"Proxy-Require" => Some(b"Proxy-Require"),
+        b"Record-Route" => Some(b"Record-Route"),
+        b"Reply-To" => Some(b"Reply-To"),
+        b"Require" => Some(b"Require"),
+        b"Retry-After" => Some(b"Retry-After"),
+        b"Route" => Some(b"Route"),
+        b"Server" => Some(b"Server"),
+        b"Session-Expires" => Some(b"Session-Expires"),
+        b"Subject" => Some(b"Subject"),
+        b"Supported" => Some(b"Supported"),
+        b"Timestamp" => Some(b"Timestamp"),
+        b"To" => Some(b"To"),
+        b"Unsupported" => Some(b"Unsupported"),
+        b"User-Agent" => Some(b"User-Agent"),
+        b"Via" => Some(b"Via"),
+        b"Warning" => Some(b"Warning"),
+        b"WWW-Authenticate" => Some(b"WWW-Authenticate"),
+        _ => None,
+    }
+}
+
+fn header_name_bytes(backing: Option<&Bytes>, name: &[u8]) -> Bytes {
+    interned_header_name(name)
+        .map(Bytes::from_static)
+        .unwrap_or_else(|| slice_or_copy(backing, name))
+}
+
+fn cow_to_bytes(backing: Option<&Bytes>, value: Cow<'_, [u8]>) -> Bytes {
+    match value {
+        Cow::Borrowed(slice) => slice_or_copy(backing, slice),
+        Cow::Owned(vec) => Bytes::from(vec),
+    }
+}
+
+fn unfolded_value_to_bytes(backing: Option<&Bytes>, value: Cow<'_, [u8]>) -> Bytes {
+    match value {
+        Cow::Borrowed(slice) => slice_or_copy(backing, trim_lws(slice)),
+        Cow::Owned(mut value) => {
+            let mut start = 0usize;
+            let mut end = value.len();
+            while start < end && is_lws(value[start]) {
+                start += 1;
+            }
+            while end > start && is_lws(value[end - 1]) {
+                end -= 1;
+            }
+            if start > 0 {
+                value.drain(..start);
+                end -= start;
+            }
+            value.truncate(end);
+            Bytes::from(value)
         }
     }
+}
 
-    for line in physical_lines {
-        if matches!(line.first(), Some(b' ' | b'\t')) {
-            let Some((_, value, _)) = current.as_mut() else {
-                return Err(MsgError::InvalidHeader);
-            };
-            let continuation = trim_lws(line);
-            if !continuation.is_empty() {
-                if !value.is_empty() && !matches!(value.last(), Some(b' ' | b'\t')) {
-                    value.push(b' ');
-                }
-                value.extend_from_slice(continuation);
-            }
-            continue;
-        }
+type PendingHeader<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>, Cow<'a, [u8]>);
 
-        finish(&mut headers, current.take());
-
-        let Some(colon) = line.iter().position(|&byte| byte == b':') else {
-            return Err(MsgError::InvalidHeader);
+fn finish_header(
+    headers: &mut Vec<RawHeader>,
+    current: Option<PendingHeader<'_>>,
+    backing: Option<&Bytes>,
+) {
+    if let Some((name, value, wire_name)) = current {
+        let wire_name = match wire_name {
+            Cow::Borrowed(slice) => header_name_bytes(backing, slice),
+            Cow::Owned(vec) => Bytes::from(vec),
         };
-        let wire_name = trim_lws(&line[..colon]).to_vec();
-        if wire_name.is_empty() || !wire_name.iter().copied().all(is_token) {
-            return Err(MsgError::InvalidHeaderName);
-        }
-        let mut name = wire_name.clone();
-        if let Some(expander) = expander {
-            if let Some(expanded) = expander(&wire_name) {
-                if !expanded.is_empty() && expanded.iter().copied().all(is_token) {
-                    name = expanded;
-                }
+        let name = if name.as_ref() == wire_name.as_ref() {
+            wire_name.clone()
+        } else {
+            cow_to_bytes(backing, name)
+        };
+        headers.push(RawHeader {
+            name,
+            value: unfolded_value_to_bytes(backing, value),
+            wire_name,
+        });
+    }
+}
+
+fn start_header<'a>(
+    line: &'a [u8],
+    expander: Option<&CompactHeaderExpander>,
+) -> Result<PendingHeader<'a>> {
+    let Some(colon) = memchr::memchr(b':', line) else {
+        return Err(MsgError::InvalidHeader);
+    };
+    let wire_name = trim_lws(&line[..colon]);
+    if wire_name.is_empty() || !wire_name.iter().copied().all(is_token) {
+        return Err(MsgError::InvalidHeaderName);
+    }
+    let mut name = Cow::Borrowed(wire_name);
+    if let Some(expander) = expander {
+        if let Some(expanded) = expander(wire_name) {
+            if !expanded.is_empty() && expanded.iter().copied().all(is_token) {
+                name = Cow::Owned(expanded);
             }
         }
-        let mut value_start = colon + 1;
-        while matches!(byte_at(line, value_start), b' ' | b'\t') {
-            value_start += 1;
-        }
-        let value = line[value_start..].to_vec();
-        current = Some((name, value, wire_name));
     }
+    let mut value_start = colon + 1;
+    while matches!(byte_at(line, value_start), b' ' | b'\t') {
+        value_start += 1;
+    }
+    Ok((
+        name,
+        Cow::Borrowed(&line[value_start..]),
+        Cow::Borrowed(wire_name),
+    ))
+}
 
-    finish(&mut headers, current);
-    Ok(headers)
+fn append_header_continuation<'a>(
+    current: &mut Option<PendingHeader<'a>>,
+    line: &'a [u8],
+) -> Result<()> {
+    let Some((_, value, _)) = current.as_mut() else {
+        return Err(MsgError::InvalidHeader);
+    };
+    let continuation = trim_lws(line);
+    if !continuation.is_empty() {
+        let value = value.to_mut();
+        if !value.is_empty() && !matches!(value.last(), Some(b' ' | b'\t')) {
+            value.push(b' ');
+        }
+        value.extend_from_slice(continuation);
+    }
+    Ok(())
 }
 
 /// Parses headers starting at `pos` through the empty separator line.
@@ -493,12 +754,17 @@ pub(crate) fn parse_headers_at(
     mut pos: usize,
     eof: bool,
     expander: Option<&CompactHeaderExpander>,
+    backing: Option<&Bytes>,
 ) -> Result<Option<(Vec<RawHeader>, usize, bool)>> {
-    let mut physical_lines = Vec::new();
+    // Parse and unfold in one pass. Normal messages have no continuations,
+    // so collecting physical lines only to scan them a second time costs a
+    // vector allocation plus substantial per-header work in the hot path.
+    let mut headers = Vec::with_capacity(16);
+    let mut current: Option<PendingHeader<'_>> = None;
 
     loop {
         if eof && pos >= data.len() {
-            let headers = unfold_headers(&physical_lines, expander)?;
+            finish_header(&mut headers, current, backing);
             return Ok(Some((headers, pos, false)));
         }
 
@@ -509,41 +775,52 @@ pub(crate) fn parse_headers_at(
         let next_pos = line_end + ending_len;
 
         if line.is_empty() && ending_len > 0 {
-            let headers = unfold_headers(&physical_lines, expander)?;
+            finish_header(&mut headers, current, backing);
             return Ok(Some((headers, next_pos, true)));
         }
 
-        physical_lines.push(line.to_vec());
+        if matches!(line.first(), Some(b' ' | b'\t')) {
+            append_header_continuation(&mut current, line)?;
+        } else {
+            finish_header(&mut headers, current.take(), backing);
+            current = Some(start_header(line, expander)?);
+        }
         pos = next_pos;
     }
 }
 
-fn canonical_http_method(method: &[u8]) -> Vec<u8> {
+fn canonical_http_method(method: &[u8], backing: Option<&Bytes>) -> Bytes {
     const KNOWN: &[&[u8]] = &[
         b"CONNECT", b"DELETE", b"GET", b"HEAD", b"OPTIONS", b"POST", b"PUT", b"TRACE",
     ];
-    KNOWN
+    for &known in KNOWN {
+        if method == known {
+            return Bytes::from_static(known);
+        }
+    }
+    if let Some(&known) = KNOWN
         .iter()
-        .copied()
         .find(|known| method.eq_ignore_ascii_case(known))
-        .unwrap_or(method)
-        .to_vec()
+    {
+        return Bytes::copy_from_slice(known);
+    }
+    slice_or_copy(backing, method)
 }
 
-fn canonical_version(input: &[u8], mode: ProtocolMode) -> Option<Vec<u8>> {
+fn canonical_version(input: &[u8], mode: ProtocolMode, backing: Option<&Bytes>) -> Option<Bytes> {
     let allow_empty = mode == ProtocolMode::Http;
     let require_slash = mode == ProtocolMode::Sip;
     if mode == ProtocolMode::Sip && input.eq_ignore_ascii_case(b"SIP/2.0") {
-        return Some(b"SIP/2.0".to_vec());
+        return Some(Bytes::from_static(b"SIP/2.0"));
     }
     if mode == ProtocolMode::Http && input.eq_ignore_ascii_case(b"HTTP/1.1") {
-        return Some(b"HTTP/1.1".to_vec());
+        return Some(Bytes::from_static(b"HTTP/1.1"));
     }
     if mode == ProtocolMode::Http && input.eq_ignore_ascii_case(b"HTTP/1.0") {
-        return Some(b"HTTP/1.0".to_vec());
+        return Some(Bytes::from_static(b"HTTP/1.0"));
     }
     if input.is_empty() {
-        return allow_empty.then(Vec::new);
+        return allow_empty.then(Bytes::new);
     }
 
     let first_len = span_token(input);
@@ -583,28 +860,85 @@ fn canonical_version(input: &[u8], mode: ProtocolMode) -> Option<Vec<u8>> {
         canonical.push(b'/');
         canonical.extend_from_slice(second);
     }
-    Some(canonical)
+    if canonical == input {
+        Some(slice_or_copy(backing, input))
+    } else {
+        Some(Bytes::from(canonical))
+    }
 }
 
-fn parse_start_line(line: &[u8], mode: ProtocolMode) -> Result<StartLine> {
+fn is_simple_canonical_sip_target(target: &[u8]) -> bool {
+    // Fast path for the overwhelmingly common canonical SIP request target:
+    // `sip:user@host` or `sips:user@host`, optionally followed by the usual
+    // path/parameter/query suffix. With no percent sign every component is
+    // byte-identical after upstream canonization, so Url::parse + Display
+    // would only reproduce the input. Bracketed or empty authorities use the
+    // complete parser because they carry additional validity rules.
+    let scheme_len = if target.len() >= 4 && target[..4].eq_ignore_ascii_case(b"sip:") {
+        4
+    } else if target.len() >= 5 && target[..5].eq_ignore_ascii_case(b"sips:") {
+        5
+    } else {
+        return false;
+    };
+    if target.contains(&b'%') || target.contains(&0) || std::str::from_utf8(target).is_err() {
+        return false;
+    }
+    let rest = &target[scheme_len..];
+    let authority_len = rest
+        .iter()
+        .position(|byte| matches!(byte, b'/' | b';' | b'?' | b'#'))
+        .unwrap_or(rest.len());
+    let authority = &rest[..authority_len];
+    if authority.is_empty() || authority.contains(&b'[') || authority.contains(&b']') {
+        return false;
+    }
+
+    // Validate only the unambiguous user@host[:port] shape here. Telephone
+    // subscribers and other parameter-like user parts can contain semicolons
+    // before the real authority separator, so they use the complete parser.
+    let hostport = match memchr::memchr(b'@', authority) {
+        Some(at) => {
+            if at == 0 || memchr::memchr(b'@', &authority[at + 1..]).is_some() {
+                return false;
+            }
+            &authority[at + 1..]
+        }
+        None => {
+            if memchr::memchr(b'@', &rest[authority_len..]).is_some() {
+                return false;
+            }
+            authority
+        }
+    };
+    if hostport.is_empty() || hostport.first() == Some(&b':') {
+        return false;
+    }
+    if let Some(colon) = memchr::memchr(b':', hostport) {
+        let port = &hostport[colon + 1..];
+        if port.contains(&b':')
+            || (!port.is_empty() && port != b"*" && !port.iter().all(|byte| byte.is_ascii_digit()))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_start_line(line: &[u8], mode: ProtocolMode, backing: Option<&Bytes>) -> Result<StartLine> {
     let first_len = span_token(line);
     if first_len == 0 {
         return Err(MsgError::InvalidStartLine);
     }
     let is_status = byte_at(line, first_len) == b'/';
 
-    let first_end = line
-        .iter()
-        .position(|&byte| byte == b' ' || byte == b'\t')
-        .ok_or(MsgError::InvalidStartLine)?;
+    let first_end = memchr::memchr2(b' ', b'\t', line).ok_or(MsgError::InvalidStartLine)?;
     let first = &line[..first_end];
     let mut second_start = first_end;
     while matches!(byte_at(line, second_start), b' ' | b'\t') {
         second_start += 1;
     }
-    let second_end = line[second_start..]
-        .iter()
-        .position(|&byte| byte == b' ' || byte == b'\t')
+    let second_end = memchr::memchr2(b' ', b'\t', &line[second_start..])
         .map(|pos| second_start + pos)
         .unwrap_or(line.len());
     let second = &line[second_start..second_end];
@@ -633,15 +967,15 @@ fn parse_start_line(line: &[u8], mode: ProtocolMode) -> Result<StartLine> {
             status = status * 10 + digit;
         }
         let version = match mode {
-            ProtocolMode::Fragment => Some(first.to_vec()),
-            ProtocolMode::Sip => canonical_version(first, mode),
-            ProtocolMode::Http => canonical_version(first, mode),
+            ProtocolMode::Fragment => Some(slice_or_copy(backing, first)),
+            ProtocolMode::Sip => canonical_version(first, mode, backing),
+            ProtocolMode::Http => canonical_version(first, mode, backing),
         }
         .ok_or(MsgError::InvalidStartLine)?;
         Ok(StartLine::Status {
             version,
             status,
-            reason: third.to_vec(),
+            reason: slice_or_copy(backing, third),
         })
     } else {
         if second.is_empty()
@@ -652,20 +986,47 @@ fn parse_start_line(line: &[u8], mode: ProtocolMode) -> Result<StartLine> {
         // Upstream request-line parsing passes the target through url_d().
         // The version part may be empty because msg_firstline_d() only
         // guarantees three whitespace-separated segments when they exist.
-        let target_str = std::str::from_utf8(second).map_err(|_| MsgError::InvalidStartLine)?;
-        let target_url =
-            sofia_url::Url::parse(target_str).map_err(|_| MsgError::InvalidStartLine)?;
-        let target = target_url.to_string().into_bytes();
+        let target = if is_simple_canonical_sip_target(second) {
+            slice_or_copy(backing, second)
+        } else {
+            let target_str = std::str::from_utf8(second).map_err(|_| MsgError::InvalidStartLine)?;
+            let target_url =
+                sofia_url::Url::parse(target_str).map_err(|_| MsgError::InvalidStartLine)?;
+            let target_string = target_url.to_string();
+            if target_string.as_bytes() == second {
+                slice_or_copy(backing, second)
+            } else {
+                Bytes::from(target_string.into_bytes())
+            }
+        };
         let version = match mode {
-            ProtocolMode::Fragment => Some(third.to_vec()),
-            ProtocolMode::Sip => canonical_version(third, mode),
-            ProtocolMode::Http => canonical_version(third, mode),
+            ProtocolMode::Fragment => Some(slice_or_copy(backing, third)),
+            ProtocolMode::Sip => canonical_version(third, mode, backing),
+            ProtocolMode::Http => canonical_version(third, mode, backing),
         }
         .ok_or(MsgError::InvalidStartLine)?;
         let method = if mode == ProtocolMode::Http {
-            canonical_http_method(first)
+            canonical_http_method(first, backing)
+        } else if mode == ProtocolMode::Sip {
+            match first {
+                b"INVITE" => Bytes::from_static(b"INVITE"),
+                b"ACK" => Bytes::from_static(b"ACK"),
+                b"BYE" => Bytes::from_static(b"BYE"),
+                b"CANCEL" => Bytes::from_static(b"CANCEL"),
+                b"OPTIONS" => Bytes::from_static(b"OPTIONS"),
+                b"REGISTER" => Bytes::from_static(b"REGISTER"),
+                b"PRACK" => Bytes::from_static(b"PRACK"),
+                b"SUBSCRIBE" => Bytes::from_static(b"SUBSCRIBE"),
+                b"NOTIFY" => Bytes::from_static(b"NOTIFY"),
+                b"PUBLISH" => Bytes::from_static(b"PUBLISH"),
+                b"INFO" => Bytes::from_static(b"INFO"),
+                b"REFER" => Bytes::from_static(b"REFER"),
+                b"MESSAGE" => Bytes::from_static(b"MESSAGE"),
+                b"UPDATE" => Bytes::from_static(b"UPDATE"),
+                _ => slice_or_copy(backing, first),
+            }
         } else {
-            first.to_vec()
+            slice_or_copy(backing, first)
         };
         Ok(StartLine::Request {
             method,
@@ -796,11 +1157,12 @@ fn parse_fixed_body(
     pos: usize,
     len: usize,
     eof: bool,
+    backing: Option<&Bytes>,
 ) -> Result<Option<(Bytes, usize)>> {
     let available = data.len().saturating_sub(pos);
     if available >= len {
         Ok(Some((
-            Bytes::copy_from_slice(&data[pos..pos + len]),
+            slice_or_copy(backing, &data[pos..pos + len]),
             pos + len,
         )))
     } else if eof {
@@ -827,6 +1189,7 @@ fn parse_chunked_body(
     mut pos: usize,
     eof: bool,
     expander: Option<&CompactHeaderExpander>,
+    backing: Option<&Bytes>,
 ) -> Result<Option<(Bytes, Vec<RawHeader>, usize)>> {
     // Record chunk extents while scanning. Copying them into the decoded
     // body only after the final chunk avoids quadratic copy work when a
@@ -879,7 +1242,7 @@ fn parse_chunked_body(
 
         if size == 0 {
             let Some((trailers, end, trailer_separator)) =
-                parse_headers_at(data, pos, eof, expander)?
+                parse_headers_at(data, pos, eof, expander, backing)?
             else {
                 return Ok(None);
             };
@@ -931,6 +1294,7 @@ fn parse_one(
     eof: bool,
     mode: ProtocolMode,
     expander: Option<&CompactHeaderExpander>,
+    backing: Option<&Bytes>,
 ) -> Result<ParseOutcome> {
     // Upstream extract_first() skips arbitrary leading IS_LWS bytes before
     // the first line, including blank lines and whitespace-only lines.
@@ -948,7 +1312,7 @@ fn parse_one(
     if first_end == start {
         return Err(MsgError::InvalidStartLine);
     }
-    let start_line = parse_start_line(&data[start..first_end], mode)?;
+    let start_line = parse_start_line(&data[start..first_end], mode, backing)?;
     let mut pos = first_end + first_ending_len;
     // extract_first() consumes horizontal whitespace at the start of the
     // first header line as first-line lookahead. Consequently Sofia accepts
@@ -959,7 +1323,7 @@ fn parse_one(
     }
 
     let Some((headers, headers_end, header_separator)) =
-        parse_headers_at(data, pos, eof, expander)?
+        parse_headers_at(data, pos, eof, expander, backing)?
     else {
         return Ok(ParseOutcome::Incomplete);
     };
@@ -980,7 +1344,7 @@ fn parse_one(
             consumed: pos,
         }),
         BodyPlan::Fixed(len) => {
-            let Some((body, end)) = parse_fixed_body(data, pos, len, eof)? else {
+            let Some((body, end)) = parse_fixed_body(data, pos, len, eof, backing)? else {
                 return Ok(ParseOutcome::Incomplete);
             };
             Ok(ParseOutcome::Complete {
@@ -995,7 +1359,9 @@ fn parse_one(
             })
         }
         BodyPlan::Chunked => {
-            let Some((body, trailers, end)) = parse_chunked_body(data, pos, eof, expander)? else {
+            let Some((body, trailers, end)) =
+                parse_chunked_body(data, pos, eof, expander, backing)?
+            else {
                 return Ok(ParseOutcome::Incomplete);
             };
             Ok(ParseOutcome::Complete {
@@ -1024,7 +1390,7 @@ fn parse_one(
                 message: RawMessage {
                     start_line,
                     headers,
-                    body: Bytes::copy_from_slice(&data[pos..]),
+                    body: slice_or_copy(backing, &data[pos..]),
                     trailers: Vec::new(),
                     framing: BodyFraming::CloseDelimited,
                 },
@@ -1049,14 +1415,22 @@ pub struct MessageParser {
     compact_expander: Option<CompactHeaderExpander>,
 }
 
+fn default_compact_expander(mode: ProtocolMode) -> Option<CompactHeaderExpander> {
+    if mode != ProtocolMode::Sip {
+        return None;
+    }
+    static SIP_EXPANDER: OnceLock<CompactHeaderExpander> = OnceLock::new();
+    Some(
+        SIP_EXPANDER
+            .get_or_init(|| Arc::new(sip_compact_header_name))
+            .clone(),
+    )
+}
+
 impl MessageParser {
     /// Creates an incremental parser using the selected protocol rules.
     pub fn new(mode: ProtocolMode) -> Self {
-        let compact_expander: Option<CompactHeaderExpander> = if mode == ProtocolMode::Sip {
-            Some(Arc::new(sip_compact_header_name))
-        } else {
-            None
-        };
+        let compact_expander = default_compact_expander(mode);
         Self {
             mode,
             buffer: Vec::new(),
@@ -1128,12 +1502,43 @@ impl MessageParser {
 
     /// Parses exactly one message from a datagram or complete byte slice.
     pub fn parse_datagram(mode: ProtocolMode, input: &[u8]) -> Result<RawMessage> {
-        let mut parser = Self::new(mode);
-        parser.buffer.extend_from_slice(input);
-        parser.eof = true;
-        let mut messages = parser.extract_available().map_err(|error| error.error)?;
-        parser.discard_leading_lws();
-        if !parser.buffer.is_empty() {
+        // Complete datagrams are copied once into reference-counted storage.
+        // Start-line fields, header names/values, and bodies then share that
+        // allocation instead of copying each component again. Streaming input
+        // cannot use this representation because later chunks may still be
+        // appended to the same mutable buffer.
+        let backing = Bytes::copy_from_slice(input);
+        let compact_expander = default_compact_expander(mode);
+        let mut messages = Vec::new();
+        let mut pos = 0usize;
+        let mut incomplete = false;
+
+        loop {
+            while pos < backing.len() && is_lws(backing[pos]) {
+                pos += 1;
+            }
+            if pos == backing.len() {
+                break;
+            }
+            match parse_one(
+                &backing[pos..],
+                true,
+                mode,
+                compact_expander.as_ref(),
+                Some(&backing),
+            )? {
+                ParseOutcome::Incomplete => {
+                    incomplete = true;
+                    break;
+                }
+                ParseOutcome::Complete { message, consumed } => {
+                    messages.push(message);
+                    pos += consumed;
+                }
+            }
+        }
+
+        if incomplete || pos != backing.len() {
             return Err(MsgError::IncompleteMessage);
         }
         if messages.is_empty() {
@@ -1164,6 +1569,7 @@ impl MessageParser {
                 self.eof,
                 self.mode,
                 self.compact_expander.as_ref(),
+                None,
             ) {
                 Ok(outcome) => outcome,
                 Err(error) => return Err(MessageBatchError::new(error, messages)),
@@ -1203,8 +1609,8 @@ mod tests {
         let input = b"INVITE sip:alice@example.com SIP/2.0\r\nContent-Length: 5\r\nX-Unknown: yes\r\n\r\nhello";
         let msg = RawMessage::parse_sip(input).unwrap();
         assert!(msg.start_line.is_request());
-        assert_eq!(msg.header(b"content-length").unwrap().value, b"5");
-        assert_eq!(msg.header(b"X-Unknown").unwrap().value, b"yes");
+        assert_eq!(msg.header(b"content-length").unwrap().value.as_ref(), b"5");
+        assert_eq!(msg.header(b"X-Unknown").unwrap().value.as_ref(), b"yes");
         assert_eq!(msg.body.as_ref(), b"hello");
         assert_eq!(msg.framing, BodyFraming::ContentLength(5));
     }
@@ -1251,7 +1657,7 @@ mod tests {
         messages.extend(parser.finish().unwrap());
         let msg = messages.remove(0);
         assert_eq!(
-            msg.header(b"Content-Type").unwrap().value,
+            msg.header(b"Content-Type").unwrap().value.as_ref(),
             b"text/plain; charset=utf-8"
         );
         assert_eq!(msg.header(b"Content-Type").unwrap().wire_name, b"c");
@@ -1263,7 +1669,7 @@ mod tests {
         let input = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5;ext=yes\r\npedia\r\n0\r\nX-Trailer: done\r\n\r\n";
         let msg = RawMessage::parse_http(input).unwrap();
         assert_eq!(msg.body.as_ref(), b"Wikipedia");
-        assert_eq!(msg.trailers[0].name, b"X-Trailer");
+        assert_eq!(msg.trailers[0].name.as_ref(), b"X-Trailer");
         assert_eq!(msg.framing, BodyFraming::Chunked);
         let encoded = msg.encode();
         let reparsed = RawMessage::parse_http(encoded.as_ref()).unwrap();
@@ -1293,7 +1699,7 @@ mod tests {
     fn round_trip_canonical_serialization() {
         let input = b"INVITE sip:a SIP/2.0\nX-Test: one\n\two\nContent-Length: 4\n\nbody";
         let msg = RawMessage::parse_sip(input).unwrap();
-        assert_eq!(msg.header(b"X-Test").unwrap().value, b"one wo");
+        assert_eq!(msg.header(b"X-Test").unwrap().value.as_ref(), b"one wo");
         let encoded = msg.encode();
         assert!(encoded.as_ref().starts_with(b"INVITE sip:a SIP/2.0\r\n"));
         let reparsed = RawMessage::parse_sip(encoded.as_ref()).unwrap();

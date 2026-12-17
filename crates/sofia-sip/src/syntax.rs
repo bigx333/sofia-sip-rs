@@ -1,11 +1,11 @@
 //! Internal cursor helpers shared by typed SIP header parsers.
 
+use bytes::BufMut;
 use sofia_bnf::{is_lws, span_token};
-use sofia_msg::{
-    msg_delta_d, msg_params_d, msg_params_e, msg_params_find, msg_params_find_last, MsgParam,
-};
+use sofia_msg::{msg_delta_d, msg_params_d, msg_params_find, msg_params_find_last, MsgParam};
 
 use crate::error::{Result, SipError};
+use crate::Token;
 
 pub(crate) fn byte_at(input: &[u8], index: usize) -> u8 {
     input.get(index).copied().unwrap_or(0)
@@ -54,8 +54,20 @@ pub(crate) fn parse_params(input: &[u8], pos: usize) -> Result<(Vec<MsgParam>, u
     Ok((params, pos + consumed))
 }
 
+pub(crate) fn encode_params_into(params: &[MsgParam], out: &mut impl BufMut) {
+    for param in params {
+        if !param.is_empty() {
+            out.put_u8(b';');
+            out.put_slice(param);
+        }
+    }
+}
+
 pub(crate) fn encode_params(params: &[MsgParam]) -> Vec<u8> {
-    msg_params_e(params)
+    let capacity = params.iter().map(|param| param.len() + 1).sum();
+    let mut out = Vec::with_capacity(capacity);
+    encode_params_into(params, &mut out);
+    out
 }
 
 pub(crate) fn param<'a>(params: &'a [MsgParam], name: &[u8]) -> Option<&'a [u8]> {
@@ -98,7 +110,7 @@ pub(crate) fn parse_comma_list<T>(
     mut parse_one: impl FnMut(&[u8], usize) -> Result<(T, usize)>,
 ) -> Result<Vec<T>> {
     let mut pos = skip_lws(input, 0);
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(1);
 
     loop {
         while byte_at(input, pos) == b',' {
@@ -183,12 +195,75 @@ pub(crate) fn parse_u32_prefix(input: &[u8], pos: usize) -> Result<(u32, usize)>
     Ok((value, pos))
 }
 
-pub(crate) fn token_list(input: &[u8]) -> Result<Vec<Vec<u8>>> {
-    parse_comma_list(input, |input, pos| {
-        parse_token_prefix(&input[pos..]).map(|(token, consumed)| (token, pos + consumed))
-    })
+pub(crate) fn token_list(input: &[u8]) -> Result<Vec<crate::core::Token>> {
+    // Token lists are extremely common in SIP messages. Keep one cursor loop
+    // here instead of routing every token through the generic comma-list
+    // callback and its redundant delimiter state machine.
+    let mut items = Vec::with_capacity(4);
+    let mut pos = skip_lws(input, 0);
+
+    loop {
+        while byte_at(input, pos) == b',' {
+            pos = skip_lws(input, pos + 1);
+        }
+        if pos >= input.len() {
+            break;
+        }
+
+        let token_len = span_token(&input[pos..]);
+        if token_len == 0 {
+            return Err(SipError::InvalidToken);
+        }
+        items.push(Token::from_slice(&input[pos..pos + token_len]));
+        pos = skip_lws(input, pos + token_len);
+
+        match byte_at(input, pos) {
+            0 => break,
+            b',' => pos = skip_lws(input, pos + 1),
+            _ => return Err(SipError::TrailingInput),
+        }
+    }
+
+    if items.is_empty() && !trim_lws(input).is_empty() {
+        return Err(SipError::InvalidToken);
+    }
+    Ok(items)
 }
 
-pub(crate) fn encode_token_list(items: &[Vec<u8>]) -> Vec<u8> {
-    encode_list(items, Clone::clone)
+pub(crate) fn encode_token_list_into<T: AsRef<[u8]>>(
+    items: &[T],
+    compact: bool,
+    out: &mut impl BufMut,
+) {
+    for (index, item) in items.iter().enumerate() {
+        if index != 0 {
+            if compact {
+                out.put_u8(b',');
+            } else {
+                out.put_slice(b", ");
+            }
+        }
+        out.put_slice(item.as_ref());
+    }
+}
+
+pub(crate) fn encode_token_list<T: AsRef<[u8]>>(items: &[T]) -> Vec<u8> {
+    let capacity = items.iter().map(|item| item.as_ref().len() + 2).sum();
+    let mut out = Vec::with_capacity(capacity);
+    encode_token_list_into(items, false, &mut out);
+    out
+}
+
+pub(crate) fn put_u64_ascii(mut value: u64, out: &mut impl BufMut) {
+    let mut digits = [0u8; 20];
+    let mut pos = digits.len();
+    loop {
+        pos -= 1;
+        digits[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    out.put_slice(&digits[pos..]);
 }

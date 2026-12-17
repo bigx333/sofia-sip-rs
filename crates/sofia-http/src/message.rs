@@ -339,12 +339,12 @@ fn parse_http09_simple_request(input: &[u8]) -> Option<RawMessage> {
 
     Some(RawMessage {
         start_line: StartLine::Request {
-            method: method.to_vec(),
-            target: target.to_vec(),
-            version: version.to_vec(),
+            method: Bytes::copy_from_slice(method).into(),
+            target: Bytes::copy_from_slice(target).into(),
+            version: Bytes::copy_from_slice(version).into(),
         },
         headers: Vec::new(),
-        body: Bytes::new(),
+        body: Bytes::new().into(),
         trailers: Vec::new(),
         framing: BodyFraming::None,
     })
@@ -502,7 +502,7 @@ impl HttpMessage {
             } => HttpStartLine::Status(HttpStatusLine::new(
                 HttpVersion::parse(version)?,
                 *status,
-                reason.clone(),
+                reason.to_vec(),
             )),
         };
 
@@ -520,7 +520,7 @@ impl HttpMessage {
         Ok(Self {
             start_line,
             headers,
-            body: raw.body.clone(),
+            body: raw.body.clone().into(),
             trailers,
             framing: raw.framing,
         })
@@ -531,14 +531,14 @@ impl HttpMessage {
     pub fn to_raw_message(&self) -> RawMessage {
         let start_line = match &self.start_line {
             HttpStartLine::Request(line) => StartLine::Request {
-                method: line.method.as_str().as_bytes().to_vec(),
-                target: line.url.to_string().into_bytes(),
-                version: line.version.as_str().as_bytes().to_vec(),
+                method: Bytes::copy_from_slice(line.method.as_str().as_bytes()).into(),
+                target: Bytes::from(line.url.to_string().into_bytes()).into(),
+                version: Bytes::copy_from_slice(line.version.as_str().as_bytes()).into(),
             },
             HttpStartLine::Status(line) => StartLine::Status {
-                version: line.version.as_str().as_bytes().to_vec(),
+                version: Bytes::copy_from_slice(line.version.as_str().as_bytes()).into(),
                 status: line.status,
-                reason: line.reason.clone(),
+                reason: Bytes::from(line.reason.clone()).into(),
             },
         };
         RawMessage {
@@ -548,7 +548,7 @@ impl HttpMessage {
                 .iter()
                 .map(|header| RawHeader::new(header.name().to_vec(), header.encode_value()))
                 .collect(),
-            body: self.body.clone(),
+            body: self.body.clone().into(),
             trailers: self
                 .trailers
                 .iter()
@@ -911,7 +911,7 @@ pub fn http_strip_hostport(url: &mut Url) {
         url.port = None;
         if url.path.is_none() {
             url.root = true;
-            url.path = Some(String::new());
+            url.path = Some(Default::default());
         }
     }
     url.fragment = None;

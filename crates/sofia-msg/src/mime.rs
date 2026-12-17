@@ -11,13 +11,13 @@ use sofia_bnf::{is_lws, span_lws, span_token};
 use crate::error::{MsgError, Result};
 use crate::message::{self, RawHeader};
 use crate::parser_util::{
-    ascii_case_prefix_eq_bytes, msg_commalist_d, msg_hostport_d, msg_params_d, msg_params_e,
-    msg_params_find, msg_params_find_last, msg_quote, msg_quoted_d, msg_random_token, msg_token_d,
-    msg_unquote, trim_lws, MsgParam,
+    ascii_case_prefix_eq_bytes, msg_commalist_d, msg_hostport_d, msg_params_d_truncated,
+    msg_params_e, msg_params_find, msg_params_find_last, msg_quote, msg_quoted_d, msg_random_token,
+    msg_token_d, msg_unquote, trim_lws, MsgParam,
 };
 
 fn c_prefix(bytes: &[u8]) -> &[u8] {
-    match bytes.iter().position(|&byte| byte == 0) {
+    match memchr::memchr(0, bytes) {
         Some(nul) => &bytes[..nul],
         None => bytes,
     }
@@ -53,8 +53,11 @@ fn require_end(input: &[u8], consumed: usize, error: MsgError) -> Result<()> {
 /// Parses a media type and compacts whitespace around the slash.
 ///
 /// Returns canonical `type/subtype` bytes and the consumed input length.
-pub fn msg_mediatype_d(input: &[u8]) -> Result<(Vec<u8>, usize)> {
-    let input = c_prefix(input);
+pub fn msg_mediatype_d(input: &[u8]) -> Result<(MsgParam, usize)> {
+    msg_mediatype_d_truncated(c_prefix(input))
+}
+
+fn msg_mediatype_d_truncated(input: &[u8]) -> Result<(MsgParam, usize)> {
     let type_len = span_token(input);
     if type_len == 0 {
         return Err(MsgError::InvalidMediaType);
@@ -75,7 +78,7 @@ pub fn msg_mediatype_d(input: &[u8]) -> Result<(Vec<u8>, usize)> {
     pos += subtype_len;
     pos = skip_plain_ws(input, pos);
 
-    let mut out = Vec::with_capacity(main_type.len() + subtype.len() + 1);
+    let mut out = MsgParam::with_capacity(main_type.len() + subtype.len() + 1);
     out.extend_from_slice(main_type);
     out.push(b'/');
     out.extend_from_slice(subtype);
@@ -108,7 +111,7 @@ fn parse_params_and_end(
         require_end(input, pos, error)?;
         return Ok((Vec::new(), pos));
     }
-    let (params, params_len) = msg_params_d(&input[pos..])?;
+    let (params, params_len) = msg_params_d_truncated(&input[pos..])?;
     let consumed = pos + params_len;
     require_end(input, consumed, error)?;
     Ok((params, consumed))
@@ -118,11 +121,11 @@ fn parse_params_and_end(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ContentType {
     /// Canonical media type in `type/subtype` form.
-    pub media_type: Vec<u8>,
+    pub media_type: MsgParam,
     /// Media type before the slash.
-    pub main_type: Vec<u8>,
+    pub main_type: MsgParam,
     /// Media subtype after the slash.
-    pub subtype: Vec<u8>,
+    pub subtype: MsgParam,
     /// Canonical parameters.
     pub params: Vec<MsgParam>,
 }
@@ -131,12 +134,12 @@ impl ContentType {
     /// Parses a complete `Content-Type` header body.
     pub fn parse(input: &[u8]) -> Result<Self> {
         let input = c_prefix(input);
-        let (media_type, pos) = msg_mediatype_d(input)?;
+        let (media_type, pos) = msg_mediatype_d_truncated(input)?;
         let (params, _) = parse_params_and_end(input, pos, MsgError::InvalidMediaType)?;
         let (main_type, subtype) = split_media_type(&media_type);
         Ok(Self {
-            main_type: main_type.to_vec(),
-            subtype: subtype.to_vec(),
+            main_type: MsgParam::from_slice(main_type),
+            subtype: MsgParam::from_slice(subtype),
             media_type,
             params,
         })
@@ -144,8 +147,10 @@ impl ContentType {
 
     /// Encodes the value in canonical form.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = self.media_type.clone();
-        out.extend_from_slice(&msg_params_e(&self.params));
+        let params = msg_params_e(&self.params);
+        let mut out = Vec::with_capacity(self.media_type.len() + params.len());
+        out.extend_from_slice(&self.media_type);
+        out.extend_from_slice(&params);
         out
     }
 
@@ -229,7 +234,7 @@ macro_rules! comma_list_header {
         #[derive(Clone, Debug, Default, PartialEq, Eq)]
         pub struct $name {
             /// Canonical list items in wire order.
-            pub items: Vec<Vec<u8>>,
+            pub items: Vec<MsgParam>,
         }
 
         impl $name {
@@ -293,7 +298,7 @@ generic_string_header!(
     "Parsed `Content-Transfer-Encoding` generic value."
 );
 
-fn encode_comma_items(items: &[Vec<u8>], compact: bool) -> Vec<u8> {
+fn encode_comma_items<T: AsRef<[u8]>>(items: &[T], compact: bool) -> Vec<u8> {
     let mut out = Vec::new();
     for (index, item) in items.iter().enumerate() {
         if index > 0 {
@@ -302,13 +307,13 @@ fn encode_comma_items(items: &[Vec<u8>], compact: bool) -> Vec<u8> {
                 out.push(b' ');
             }
         }
-        out.extend_from_slice(item);
+        out.extend_from_slice(item.as_ref());
     }
     out
 }
 
-fn q_value(params: &[MsgParam]) -> Option<Vec<u8>> {
-    msg_params_find_last(params, b"q").map(<[u8]>::to_vec)
+fn q_value(params: &[MsgParam]) -> Option<MsgParam> {
+    msg_params_find_last(params, b"q").map(MsgParam::from_slice)
 }
 
 /// Converts a q-value string to the integer scale used by upstream
@@ -354,15 +359,15 @@ pub fn msg_q_value(q: Option<&[u8]>) -> u32 {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AcceptEntry {
     /// Canonical media range in `type/subtype` form.
-    pub media_type: Vec<u8>,
+    pub media_type: MsgParam,
     /// Type before the slash.
-    pub main_type: Vec<u8>,
+    pub main_type: MsgParam,
     /// Subtype after the slash.
-    pub subtype: Vec<u8>,
+    pub subtype: MsgParam,
     /// Accept parameters.
     pub params: Vec<MsgParam>,
     /// Shortcut to the last `q` parameter value, as in upstream.
-    pub q: Option<Vec<u8>>,
+    pub q: Option<MsgParam>,
 }
 
 /// Parsed `Accept` header. An empty value is represented by an empty list,
@@ -378,11 +383,11 @@ pub struct Accept {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AcceptAnyEntry {
     /// Token value.
-    pub token: Vec<u8>,
+    pub token: MsgParam,
     /// Accept parameters.
     pub params: Vec<MsgParam>,
     /// Shortcut to the last `q` parameter value, as in upstream.
-    pub q: Option<Vec<u8>>,
+    pub q: Option<MsgParam>,
 }
 
 fn skip_list_ws(input: &[u8], pos: usize) -> usize {
@@ -405,11 +410,11 @@ fn parse_accept(input: &[u8]) -> Result<Vec<AcceptEntry>> {
             break;
         }
 
-        let (media_type, media_len) = msg_mediatype_d(&input[pos..])?;
+        let (media_type, media_len) = msg_mediatype_d_truncated(&input[pos..])?;
         pos += media_len;
         let mut params = Vec::new();
         if byte_at(input, pos) == b';' {
-            let (parsed, params_len) = msg_params_d(&input[pos..])?;
+            let (parsed, params_len) = msg_params_d_truncated(&input[pos..])?;
             params = parsed;
             pos += params_len;
         }
@@ -418,8 +423,8 @@ fn parse_accept(input: &[u8]) -> Result<Vec<AcceptEntry>> {
         }
         let (main_type, subtype) = split_media_type(&media_type);
         entries.push(AcceptEntry {
-            main_type: main_type.to_vec(),
-            subtype: subtype.to_vec(),
+            main_type: MsgParam::from_slice(main_type),
+            subtype: MsgParam::from_slice(subtype),
             media_type,
             q: q_value(&params),
             params,
@@ -480,7 +485,7 @@ fn parse_accept_any(input: &[u8]) -> Result<Vec<AcceptAnyEntry>> {
         pos += token_len;
         let mut params = Vec::new();
         if byte_at(input, pos) == b';' {
-            let (parsed, params_len) = msg_params_d(&input[pos..])?;
+            let (parsed, params_len) = msg_params_d_truncated(&input[pos..])?;
             params = parsed;
             pos += params_len;
         }
@@ -488,7 +493,7 @@ fn parse_accept_any(input: &[u8]) -> Result<Vec<AcceptAnyEntry>> {
             return Err(MsgError::InvalidToken);
         }
         entries.push(AcceptAnyEntry {
-            token: token.to_vec(),
+            token: MsgParam::from_slice(token),
             q: q_value(&params),
             params,
         });
@@ -550,11 +555,11 @@ pub struct WarningValue {
     /// Numeric warning code. Encoded with at least three decimal digits.
     pub code: u32,
     /// Warning agent host or pseudonym. Bracketed host literals retain brackets.
-    pub host: Vec<u8>,
+    pub host: MsgParam,
     /// Optional warning agent port in decimal ASCII.
-    pub port: Option<Vec<u8>>,
+    pub port: Option<MsgParam>,
     /// Unquoted warning text.
-    pub text: Vec<u8>,
+    pub text: MsgParam,
 }
 
 /// Parsed comma-separated `Warning` header.
@@ -607,7 +612,7 @@ impl Warning {
                 code,
                 host,
                 port,
-                text,
+                text: MsgParam::from_slice(&text),
             });
 
             if pos >= input.len() {
@@ -973,8 +978,9 @@ fn parse_multipart_with_boundary(
             return Err(MsgError::InvalidMultipart);
         }
         let part_slice = &body[pos..delimiter_start];
-        let (headers, headers_end, _) = message::parse_headers_at(part_slice, 0, true, expander)?
-            .ok_or(MsgError::InvalidMultipart)?;
+        let (headers, headers_end, _) =
+            message::parse_headers_at(part_slice, 0, true, expander, None)?
+                .ok_or(MsgError::InvalidMultipart)?;
 
         parts.push(MultipartPart {
             headers,
@@ -1026,10 +1032,10 @@ mod tests {
     #[test]
     fn content_type_parse_and_encode() {
         let ct = ContentType::parse(b"text / plain ; charset = \"utf-8\" ").unwrap();
-        assert_eq!(ct.media_type, b"text/plain");
-        assert_eq!(ct.main_type, b"text");
-        assert_eq!(ct.subtype, b"plain");
-        assert_eq!(ct.params, vec![b"charset=\"utf-8\"".to_vec()]);
+        assert_eq!(ct.media_type.as_slice(), b"text/plain");
+        assert_eq!(ct.main_type.as_slice(), b"text");
+        assert_eq!(ct.subtype.as_slice(), b"plain");
+        assert_eq!(ct.params, vec![MsgParam::from_slice(b"charset=\"utf-8\"")]);
         assert_eq!(ct.encode(), b"text/plain;charset=\"utf-8\"");
     }
 
@@ -1045,7 +1051,7 @@ mod tests {
     fn accept_parsing() {
         let accept = Accept::parse(b"text/html, application / json;q=0.8, */*;q=0.1").unwrap();
         assert_eq!(accept.entries.len(), 3);
-        assert_eq!(accept.entries[1].media_type, b"application/json");
+        assert_eq!(accept.entries[1].media_type.as_slice(), b"application/json");
         assert_eq!(accept.entries[1].q.as_deref(), Some(&b"0.8"[..]));
         assert!(Accept::parse(b"").unwrap().entries.is_empty());
     }

@@ -271,8 +271,10 @@ impl ServerTransaction {
                     ..
                 }) = response.header_mut("To")
                 {
-                    to.params.push(format!("tag={tag}").into_bytes());
-                    to.tag = Some(tag.as_bytes().to_vec());
+                    to.params.push(sofia_msg::parser_util::MsgParam::from_slice(
+                        format!("tag={tag}").as_bytes(),
+                    ));
+                    to.tag = Some(sofia_msg::parser_util::MsgParam::from_slice(tag.as_bytes()));
                 }
                 *transaction_tag = Some(tag);
                 Ok(())
@@ -1005,14 +1007,14 @@ fn ensure_require_token(response: &mut SipMessage, token: &[u8]) {
             .iter()
             .any(|item| item.eq_ignore_ascii_case(token))
         {
-            list.items.push(token.to_vec());
+            list.items.push(sofia_sip::Token::from_slice(token));
         }
         return;
     }
     response.set_typed_header(
         "Require",
         SipHeaderValue::Require(sofia_sip::TokenList {
-            items: vec![token.to_vec()],
+            items: vec![sofia_sip::Token::from_slice(token)],
         }),
     );
 }
@@ -1064,7 +1066,7 @@ fn initial_rseq() -> u32 {
     (u32::from_be_bytes(random) & 0x7fff_ffff).max(1)
 }
 
-fn token_list_has(items: &[Vec<u8>], needle: &str) -> bool {
+fn token_list_has(items: &[sofia_sip::Token], needle: &str) -> bool {
     items
         .iter()
         .any(|item| item.eq_ignore_ascii_case(needle.as_bytes()))
@@ -1294,7 +1296,9 @@ impl IncomingTable {
                 && request
                     .to()
                     .and_then(|to| to.tag.clone())
-                    .is_some_and(|tag| Some(tag) == transaction.assigned_to_tag());
+                    .is_some_and(|tag| {
+                        Some(tag.as_slice()) == transaction.assigned_to_tag().as_deref()
+                    });
             if same_dialog
                 && rack.cseq == cseq.sequence
                 && rack.method == cseq.method

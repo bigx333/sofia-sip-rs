@@ -93,6 +93,18 @@ fn torture_quote_escaping_and_canonization() {
 }
 
 #[test]
+fn telephone_subscriber_phone_context_remains_in_user_part() {
+    let url = parse("sip:1234;phone-context=example.com@gateway.example;transport=udp");
+    assert_eq!(url.user.as_deref(), Some("1234;phone-context=example.com"));
+    assert_eq!(url.host.as_deref(), Some("gateway.example"));
+    assert_eq!(url.params.as_deref(), Some("transport=udp"));
+    assert_eq!(
+        url.as_string(),
+        "sip:1234;phone-context=example.com@gateway.example;transport=udp"
+    );
+}
+
+#[test]
 fn torture_quote_component_specific_canonization() {
     let sip_input = concat!(
         "sip:&=+$,;?/:&=+$,@[::1]:56001;param=+$,/:@&;another=@%40%2F",
@@ -398,7 +410,7 @@ fn torture_file_url_with_empty_authority() {
 
     let mut expected = manual_url(UrlScheme::File);
     expected.root = true;
-    expected.host = Some(String::new());
+    expected.host = Some(Default::default());
     expected.path = Some("foo/bar".into());
 
     assert_eq!(url.host.as_deref(), Some(""));

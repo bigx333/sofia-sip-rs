@@ -37,7 +37,7 @@ async fn tls_handshake_and_sip_message_exchange() {
         .expect("server event channel closed");
     assert_eq!(request.protocol, TransportProtocol::Tls);
     assert_eq!(
-        request.message.header(b"call-id").unwrap().value,
+        request.message.header(b"call-id").unwrap().value.as_ref(),
         b"tls-call-1"
     );
 
@@ -52,7 +52,7 @@ async fn tls_handshake_and_sip_message_exchange() {
         .unwrap();
     assert!(response.message.start_line.is_status());
     assert_eq!(
-        response.message.header(b"call-id").unwrap().value,
+        response.message.header(b"call-id").unwrap().value.as_ref(),
         b"tls-call-1"
     );
 
@@ -85,7 +85,7 @@ async fn tls_pipelined_messages_over_one_connection() {
             .expect("pipelined TLS message missing")
             .unwrap();
         assert_eq!(
-            message.message.header(b"call-id").unwrap().value,
+            message.message.header(b"call-id").unwrap().value.as_ref(),
             call_id.as_bytes()
         );
     }

@@ -453,11 +453,14 @@ fn quoted_comment_and_additional_whitespace_spans() {
     assert_eq!(span_quoted("not-quoted"), 0);
     assert_eq!(span_quoted("\"unterminated"), 0);
     assert_eq!(span_quoted("\"unterminated\\"), 0);
+    assert_eq!(span_quoted("\"unterminated\0\"tail"), 0);
+    assert_eq!(span_quoted("\"escaped\\\0\"tail"), 0);
 
     assert_eq!(span_comment("(comment)"), 9);
     assert_eq!(span_comment("(nested(comment))tail"), 17);
     assert_eq!(span_comment("(escaped\\))tail"), 11);
     assert_eq!(span_comment("(unterminated"), 0);
+    assert_eq!(span_comment("(unterminated\0)tail"), 0);
     assert_eq!(span_comment("x(comment)"), 0);
 
     assert_eq!(span_crlf("\r\n\r\nnext"), 4);
@@ -466,6 +469,9 @@ fn quoted_comment_and_additional_whitespace_spans() {
     assert_eq!(span_non_ws("abc def"), 3);
     assert_eq!(span_non_crlf("abc\r\n"), 3);
     assert_eq!(span_non_lws("abc def"), 3);
+    assert_eq!(span_non_ws(b"abc\0 def"), 3);
+    assert_eq!(span_non_crlf(b"abc\0\r\n"), 3);
+    assert_eq!(span_non_lws(b"abc\0 def"), 3);
 }
 
 #[test]

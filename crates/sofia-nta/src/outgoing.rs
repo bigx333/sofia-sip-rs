@@ -1104,7 +1104,9 @@ fn reliable_sequence_parts(response: &SipMessage) -> Option<(Vec<u8>, u32)> {
             SipHeaderValue::RSeq(value) => Some(value.0),
             _ => None,
         })?;
-    let to_tag = response.to().and_then(|to| to.tag.clone())?;
+    let to_tag = response
+        .to()
+        .and_then(|to| to.tag.as_ref().map(|tag| tag.to_vec()))?;
     Some((to_tag, rseq))
 }
 

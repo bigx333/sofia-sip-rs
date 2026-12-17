@@ -241,7 +241,7 @@ fn response_with_qop_list_is_a_400_bad_request() {
         .iter()
         .position(|param| param.starts_with(b"qop="))
         .unwrap();
-    authorization.params[index] = b"qop=\"auth,auth-int\"".to_vec();
+    authorization.params[index] = b"qop=\"auth,auth-int\"".to_vec().into();
     let mut bad_request = request.clone();
     replace_sip_authorization(&mut bad_request, authorization, false);
     assert_eq!(module.check_sip_at(&bad_request, false, NOW).status, 400);
@@ -362,7 +362,9 @@ fn server_requires_configured_opaque_even_if_client_challenge_omitted_it() {
     assert_eq!(param(&authorization, "opaque"), None);
     assert_eq!(module.check_sip_at(&request, false, NOW).status, 401);
 
-    authorization.params.push(b"opaque=\"opaque==\"".to_vec());
+    authorization
+        .params
+        .push(b"opaque=\"opaque==\"".to_vec().into());
     replace_sip_authorization(&mut request, authorization, false);
     assert_eq!(module.check_sip_at(&request, false, NOW).status, 0);
 }
@@ -377,7 +379,7 @@ fn bad_nonce_wrong_password_and_unknown_user_are_rejected() {
         .iter()
         .position(|param| param.starts_with(b"nonce="))
         .unwrap();
-    bad_nonce.params[index] = b"nonce=\"AAAA\"".to_vec();
+    bad_nonce.params[index] = b"nonce=\"AAAA\"".to_vec().into();
     let mut bad_request = request.clone();
     replace_sip_authorization(&mut bad_request, bad_nonce, false);
     assert_eq!(module.check_sip_at(&bad_request, false, NOW).status, 401);

@@ -15,13 +15,13 @@ pub fn sip_is_allowed(allow: Option<&TokenList>, method: &SipMethod) -> bool {
     allow
         .items
         .iter()
-        .any(|item| item == method.as_str().as_bytes())
+        .any(|item| item.as_slice() == method.as_str().as_bytes())
 }
 
 fn list_has_token(list: &TokenList, feature: &[u8]) -> bool {
     list.items
         .iter()
-        .any(|item| item.eq_ignore_ascii_case(feature))
+        .any(|item| item.as_slice().eq_ignore_ascii_case(feature))
 }
 
 /// Returns true when a feature token occurs in any supplied Supported-like

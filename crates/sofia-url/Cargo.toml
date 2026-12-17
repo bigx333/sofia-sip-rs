@@ -8,7 +8,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
+compact_str = { workspace = true }
+memchr = { workspace = true }
 sofia-bnf = { workspace = true }
 sofia-su = { workspace = true }
 thiserror = { workspace = true }
 hex = { workspace = true }
+bytes = { workspace = true }

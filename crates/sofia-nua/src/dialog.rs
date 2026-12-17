@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use sofia_msg::MsgParam;
 use sofia_nta::{IncomingHandle, Leg, NtaError, OutgoingHandle};
 use sofia_sip::{Contact, SipMessage};
 
@@ -159,7 +160,7 @@ pub fn client_dialog_leg(transaction: &OutgoingHandle, response: &SipMessage) ->
     let target = response
         .contacts()
         .first()
-        .map(|contact| contact.url.clone());
+        .map(|contact| (*contact.url).clone());
     if !record_routes.is_empty() || target.is_some() {
         leg.client_route(&record_routes, target);
     }
@@ -186,11 +187,11 @@ pub fn server_dialog_leg(transaction: &IncomingHandle) -> Result<Leg> {
     if local.tag.is_none() {
         let tag = transaction.to_tag().into_bytes();
         local.params.push({
-            let mut param = b"tag=".to_vec();
+            let mut param = MsgParam::from_slice(b"tag=");
             param.extend_from_slice(&tag);
             param
         });
-        local.tag = Some(tag);
+        local.tag = Some(MsgParam::from_slice(&tag));
     }
     let leg = Leg::new_dialog(local, remote, call_id);
     if let Some(cseq) = request.cseq() {
@@ -200,7 +201,7 @@ pub fn server_dialog_leg(transaction: &IncomingHandle) -> Result<Leg> {
     let target = request
         .contacts()
         .first()
-        .map(|contact| contact.url.clone());
+        .map(|contact| (*contact.url).clone());
     if !record_routes.is_empty() || target.is_some() {
         leg.server_route(&record_routes, target);
     }

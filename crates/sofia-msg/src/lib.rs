@@ -30,7 +30,7 @@ pub use date::{msg_date_d, msg_date_delta_d, msg_date_e, msg_delta_d, msg_delta_
 pub use error::{MsgError, Result};
 pub use message::{
     sip_compact_header_name, BodyFraming, CompactHeaderExpander, MessageBatchError, MessageParser,
-    ProtocolMode, RawHeader, RawMessage, StartLine,
+    MsgBytes, ProtocolMode, RawHeader, RawMessage, StartLine,
 };
 pub use mime::{
     mime_compact_header_name, Accept, AcceptAnyEntry, AcceptCharset, AcceptEncoding, AcceptEntry,

@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+smallvec = { workspace = true }
+memchr = { workspace = true }
 bytes = { workspace = true }
 thiserror = { workspace = true }
 sofia-bnf = { workspace = true }

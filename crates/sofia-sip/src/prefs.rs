@@ -469,8 +469,8 @@ pub fn sip_contact_immunize(contact: &Contact) -> Contact {
     let mut immunized = contact.clone();
     immunized.params.retain(|param| !sip_is_callerpref(param));
     // Refresh shortcuts after parameter removal.
-    immunized.q = msg_params_find(&immunized.params, b"q").map(ToOwned::to_owned);
-    immunized.expires = msg_params_find(&immunized.params, b"expires").map(ToOwned::to_owned);
+    immunized.q = msg_params_find(&immunized.params, b"q").map(MsgParam::from_slice);
+    immunized.expires = msg_params_find(&immunized.params, b"expires").map(MsgParam::from_slice);
     immunized
 }
 

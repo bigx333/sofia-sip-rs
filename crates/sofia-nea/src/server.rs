@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
-use sofia_msg::{Accept, ContentType};
+use sofia_msg::{Accept, ContentType, MsgParam};
 use sofia_nta::{IncomingHandle, Leg, NtaAgent, NtaEvent, OutgoingHandle};
 use sofia_sip::{
     Addr, Contact, EntityTag, Event, Expires, MinExpires, SipHeaderValue, SipMessage, SipMethod,
@@ -1144,7 +1144,7 @@ async fn process_refresh(
     let target = request
         .contacts()
         .first()
-        .map(|contact| contact.url.clone());
+        .map(|contact| (*contact.url).clone());
     if !record_routes.is_empty() {
         subscriber.leg.server_route(&record_routes, target);
     } else if let Some(contact) = request.contacts().first() {
@@ -1481,29 +1481,32 @@ async fn build_notify(
         params: preparation
             .event_id
             .as_ref()
-            .map(|id| vec![format!("id={id}").into_bytes()])
+            .map(|id| vec![MsgParam::from_slice(format!("id={id}").as_bytes())])
             .unwrap_or_default(),
         id: preparation
             .event_id
             .as_ref()
             .map(|id| id.as_bytes().to_vec()),
     };
-    request.set_typed_header("Event", SipHeaderValue::Event(event));
+    request.set_typed_header("Event", SipHeaderValue::Event(Box::new(event)));
     request.set_typed_header(
         "Subscription-State",
-        SipHeaderValue::SubscriptionState(preparation.state.to_sip()?),
+        SipHeaderValue::SubscriptionState(Box::new(preparation.state.to_sip()?)),
     );
     let contact = local_contact(inner).await?;
     request.set_typed_header("Contact", SipHeaderValue::Contact(vec![contact]));
     if let Some(server) = server_header(inner) {
         request.set_typed_header(
             "User-Agent",
-            SipHeaderValue::UserAgent(TextValue(server.into_bytes())),
+            SipHeaderValue::UserAgent(TextValue(server.as_bytes().into())),
         );
     }
     if preparation.include_payload {
         if let Ok(content_type) = ContentType::parse(preparation.revision.content_type.as_bytes()) {
-            request.set_typed_header("Content-Type", SipHeaderValue::ContentType(content_type));
+            request.set_typed_header(
+                "Content-Type",
+                SipHeaderValue::ContentType(Box::new(content_type)),
+            );
         } else {
             clear_notify_outstanding(subscriber);
             return Err(NeaError::InvalidEventPackage(format!(
@@ -1806,22 +1809,22 @@ async fn reply_with_event_headers(
     if let Some(server) = server_header(inner) {
         response.set_typed_header(
             "Server",
-            SipHeaderValue::Server(TextValue(server.into_bytes())),
+            SipHeaderValue::Server(TextValue(server.as_bytes().into())),
         );
     }
     response.set_typed_header(
         "Allow",
         SipHeaderValue::Allow(TokenList {
-            items: vec![b"SUBSCRIBE".to_vec()],
+            items: vec![sofia_sip::Token::from_slice(b"SUBSCRIBE")],
         }),
     );
-    let events: Vec<Vec<u8>> = inner
+    let events: Vec<sofia_sip::Token> = inner
         .state
         .lock()
         .expect("server mutex poisoned")
         .events
         .keys()
-        .map(|event| event.as_bytes().to_vec())
+        .map(|event| sofia_sip::Token::from_slice(event.as_bytes()))
         .collect();
     response.set_typed_header(
         "Allow-Events",

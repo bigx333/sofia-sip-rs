@@ -129,12 +129,15 @@ mod tests {
         assert_eq!(consumed, input.len());
         assert_eq!(auth.scheme, b"Basic");
         assert_eq!(
-            auth.params,
+            auth.params
+                .iter()
+                .map(|param| param.as_slice())
+                .collect::<Vec<_>>(),
             vec![
-                b"foo=\"bar==\"".to_vec(),
-                b"bar=baari".to_vec(),
-                b"baz=\"bof,\\\\ \\\" baff\"".to_vec(),
-                b"base 64/- is==".to_vec(),
+                &b"foo=\"bar==\""[..],
+                &b"bar=baari"[..],
+                &b"baz=\"bof,\\\\ \\\" baff\""[..],
+                &b"base 64/- is=="[..],
             ]
         );
     }
@@ -143,7 +146,10 @@ mod tests {
     fn encodes_auth_compact_and_spaced() {
         let auth = MsgAuth::new(
             b"Digest".to_vec(),
-            vec![b"realm=\"example\"".to_vec(), b"nonce=abc".to_vec()],
+            vec![
+                MsgParam::from_slice(b"realm=\"example\""),
+                MsgParam::from_slice(b"nonce=abc"),
+            ],
         );
         assert_eq!(auth.encode(), b"Digest realm=\"example\", nonce=abc");
         assert_eq!(auth.encode_compact(), b"Digest realm=\"example\",nonce=abc");
