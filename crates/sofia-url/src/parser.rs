@@ -204,6 +204,13 @@ fn fast_simple_sip_url(input: &str, bytes: &[u8]) -> Option<Url> {
     if authority_len == 0 {
         return None;
     }
+    // Upstream searches past an initial authority delimiter for `@`, which
+    // is significant for telephone subscribers such as
+    // `sip:1234;phone-context=example.com@gateway`. That shape is not the
+    // simple user@host form handled here, nor is an `@` in a later suffix.
+    if authority_len < rest.len() && rest[authority_len..].contains(&b'@') {
+        return None;
+    }
     let suffix = &rest[authority_len..];
     if !suffix.is_empty() && suffix[0] != b';' {
         return None;
